@@ -1,0 +1,70 @@
+# skipspan
+
+skipspan finds the **intros** and **end credits** of video files, series
+and films, and gives them as MSFP segments: a kind (`intro` or `outro`)
+with a start and an end in milliseconds.
+
+```json
+{"path":"Season 1/S01E02.mkv","segments":[{"kind":"intro","startMs":64320,"endMs":154290,"signal":"chromaprint"},{"kind":"outro","startMs":1402110,"endMs":1440000,"signal":"chapter"}]}
+```
+
+## How it finds them
+
+1. **Named chapters.** A chapter called `Opening`, `Intro`, `Ending`,
+   `Credits`, `End Credits`, `Générique`, `Générique de fin`, `Vorspann`,
+   `Abspann`… is taken as it is. The table of names (`chapters.go`) is
+   small, open and multilingual; titles are compared lower-case, without
+   accents and numbering (`02. End Credits`, `OP 2`).
+2. **Audio shared by the episodes of a season.** The first ten and last
+   eight minutes of each episode's audio are fingerprinted with Chromaprint
+   (ffmpeg's `chromaprint` muxer, raw frames, one every 124 ms). Every pair
+   of episodes is compared at every shift: frames match when at most 6 of
+   their 32 bits differ, and the longest stretch of matches (a few seconds
+   of mismatch allowed inside it) is what the two share. Silence and held
+   notes are left out (they match anything quiet). Each pair votes for the
+   stretch on both sides; votes within a few seconds of each other add up,
+   and the stretch most others share wins, if its length is plausible
+   (intros 10 s to 3 min, credits 10 s to 15 min).
+3. **Dark frames at the end**, for credits: the key frames of the last
+   minutes are decoded small and grey, and a run of mostly black ones (at
+   least 20 s, reaching the end) is taken as credits on black. Silences are
+   measured too. Films, which have no other episodes, rely on chapters and
+   dark frames.
+
+What is read of a file is cached by its **fingerprint** (its size and a
+hash of three 256 KiB pieces), so a second run reads only those pieces.
+Files are read one at a time, audio decoded at 11 kHz mono and video at
+key frames only, to keep the load low.
+
+## Use
+
+```sh
+go install github.com/C0PT3R/skipspan/cmd/skipspan@latest
+skipspan -cache ~/.cache/skipspan "Show/Season 1"   # a season: its episodes compared
+skipspan -film -cache ~/.cache/skipspan film.mkv    # films, one by one
+```
+
+It needs `ffmpeg` and `ffprobe` with Chromaprint (`ffmpeg -muxers | grep
+chromaprint`).
+
+As a package:
+
+```go
+a := skipspan.Analyser{Reader: skipspan.Reader{CacheDir: dir}}
+for _, r := range a.AnalyseSeason(ctx, episodes) {
+	fmt.Println(r.Path, r.Segments, r.Err)
+}
+film := a.AnalyseFilm(ctx, path)
+```
+
+`cmd/skipspan-eval` measures the results against another detector's
+(found, missed, extra, boundary differences), from a key and a sample
+given as tab-separated files; see its doc comment.
+
+## How it's made
+
+skipspan is designed by its maintainer, who makes the architecture, security and product decisions, and written by Claude (Anthropic's AI); Claude's commits carry a `Co-Authored-By: Claude` trailer. The code is checked by its unit tests and by the evaluator above; it hasn't had an independent security review yet.
+
+## License
+
+MIT, see `LICENSE`.

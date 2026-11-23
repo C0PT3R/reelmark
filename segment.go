@@ -1,0 +1,68 @@
+// Package skipspan finds the intros and end credits of video files.
+//
+// It reads three kinds of signals:
+//
+//   - named chapters ("Opening", "Ending", "Credits"…), when a file has them;
+//   - Chromaprint fingerprints of the first and last minutes of the audio,
+//     compared between the episodes of a season: the stretch every episode
+//     shares is the intro (at the start) or the credits (at the end);
+//   - dark frames and silences near the end, for credits, and for films,
+//     which have no other episodes to compare with.
+//
+// Results are MSFP segments: a kind (intro or outro) with a start and an end
+// in milliseconds. What is read from a file is cached by the file's
+// fingerprint (its size and three pieces of it), so a second run reads
+// nothing but those pieces.
+package skipspan
+
+import "fmt"
+
+// Kind is what a segment covers, named as MSFP names it.
+type Kind string
+
+// The kinds skipspan finds.
+const (
+	Intro Kind = "intro" // the opening titles or theme
+	Outro Kind = "outro" // the end credits
+)
+
+// Signal says which signal a segment came from.
+type Signal string
+
+// The signals skipspan reads.
+const (
+	FromChapter     Signal = "chapter"     // a named chapter
+	FromChromaprint Signal = "chromaprint" // audio shared with other episodes
+	FromDark        Signal = "dark"        // a run of dark frames near the end
+)
+
+// Segment is one stretch of a file, as an MSFP segment, plus the signal
+// that found it.
+type Segment struct {
+	Kind    Kind   `json:"kind"`
+	StartMs int64  `json:"startMs"`
+	EndMs   int64  `json:"endMs"`
+	Signal  Signal `json:"signal"`
+}
+
+// String writes a segment as "intro 0:01:30.000-0:02:00.000 (chapter)".
+func (s Segment) String() string {
+	return fmt.Sprintf("%s %s-%s (%s)", s.Kind, Clock(s.StartMs), Clock(s.EndMs), s.Signal)
+}
+
+// Clock writes milliseconds as h:mm:ss.mmm.
+func Clock(ms int64) string {
+	if ms < 0 {
+		return "-" + Clock(-ms)
+	}
+	return fmt.Sprintf("%d:%02d:%02d.%03d", ms/3600000, ms/60000%60, ms/1000%60, ms%1000)
+}
+
+// Span is a stretch of time in a file, in milliseconds.
+type Span struct {
+	StartMs int64 `json:"startMs"`
+	EndMs   int64 `json:"endMs"`
+}
+
+// Length is how long the span lasts.
+func (s Span) Length() int64 { return s.EndMs - s.StartMs }

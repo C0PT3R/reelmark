@@ -1,0 +1,158 @@
+package skipspan
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+)
+
+// Media is everything skipspan reads of one file: its header and a window
+// at each end. It is what the cache keeps.
+type Media struct {
+	Path        string  `json:"-"`
+	Fingerprint string  `json:"fingerprint"`
+	Probe       Probe   `json:"probe"`
+	Head        *Window `json:"head,omitempty"`
+	Tail        *Window `json:"tail,omitempty"`
+}
+
+// chunk is how much of a file its fingerprint reads, at its start, middle
+// and end.
+const chunk = 256 << 10
+
+// FileFingerprint names a file by what is in it: its size and a hash of
+// three pieces of it. The same file anywhere has the same; another encode,
+// cut or new version, another.
+func FileFingerprint(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := st.Size()
+	h := sha256.New()
+	binary.Write(h, binary.BigEndian, size)
+	buf := make([]byte, chunk)
+	for _, at := range []int64{0, size/2 - chunk/2, size - chunk} {
+		n, err := f.ReadAt(buf, max(at, 0))
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		h.Write(buf[:n])
+	}
+	return strconv.FormatInt(size, 36) + "-" + hex.EncodeToString(h.Sum(nil))[:32], nil
+}
+
+// Windows says how much of each end of a file to read.
+type Windows struct {
+	HeadMs int64 // from the start; 0: none
+	TailMs int64 // up to the end; 0: none
+	// MaxShare caps each window to this share of the file's length (0: 0.4),
+	// so that a short file's two windows don't cover all of it.
+	MaxShare float64
+}
+
+// Default windows: ten minutes at the start for intros (cold opens can run
+// long), eight at the end of an episode, fifteen at the end of a film,
+// whose credits are longer.
+var (
+	EpisodeWindows = Windows{HeadMs: 10 * 60_000, TailMs: 8 * 60_000}
+	FilmWindows    = Windows{HeadMs: 0, TailMs: 15 * 60_000}
+)
+
+// key names a cache entry: the file's fingerprint and the windows read.
+func (w Windows) key(fingerprint string) string {
+	return fmt.Sprintf("%s.h%d.t%d.json", fingerprint, w.HeadMs/1000, w.TailMs/1000)
+}
+
+// Reader reads files, through a cache when CacheDir is set.
+type Reader struct {
+	Tools    Tools
+	CacheDir string // "" for no cache
+}
+
+// cacheVersion changes when what is read changes, so old entries are read
+// again.
+const cacheVersion = "v1"
+
+// Read returns what skipspan needs of a file, from the cache if it holds it.
+func (r Reader) Read(ctx context.Context, path string, w Windows) (*Media, error) {
+	fp, err := FileFingerprint(path)
+	if err != nil {
+		return nil, err
+	}
+	var cached string
+	if r.CacheDir != "" {
+		cached = filepath.Join(r.CacheDir, cacheVersion, w.key(fp))
+		if b, err := os.ReadFile(cached); err == nil {
+			m := &Media{}
+			if json.Unmarshal(b, m) == nil && m.Fingerprint == fp {
+				m.Path = path
+				return m, nil
+			}
+		}
+	}
+	m, err := r.read(ctx, path, fp, w)
+	if err != nil {
+		return nil, err
+	}
+	if cached != "" {
+		if err := writeJSON(cached, m); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (r Reader) read(ctx context.Context, path, fp string, w Windows) (*Media, error) {
+	p, err := r.Tools.ReadProbe(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	m := &Media{Path: path, Fingerprint: fp, Probe: p}
+	share := w.MaxShare
+	if share <= 0 {
+		share = 0.4
+	}
+	capped := func(n int64) int64 { return min(n, int64(float64(p.DurationMs)*share)) }
+	if n := capped(w.HeadMs); n > 0 {
+		if m.Head, err = r.Tools.ReadWindow(ctx, path, p, 0, n); err != nil {
+			return nil, err
+		}
+	}
+	if n := capped(w.TailMs); n > 0 {
+		if m.Tail, err = r.Tools.ReadWindow(ctx, path, p, p.DurationMs-n, n); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// writeJSON writes v to path through a temporary file, so a crash never
+// leaves half an entry.
+func writeJSON(path string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

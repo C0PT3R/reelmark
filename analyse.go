@@ -1,0 +1,281 @@
+package skipspan
+
+import (
+	"context"
+	"slices"
+)
+
+// Analyser finds segments. The zero value works: no cache, ffmpeg from the
+// PATH, default windows and matching.
+type Analyser struct {
+	Reader   Reader
+	Matching Matching
+	// Episode and Film are the windows read at each end of an episode and
+	// a film (zero: EpisodeWindows, FilmWindows).
+	Episode, Film Windows
+	// Signals, when set, limits which signals are used (for measuring each
+	// on its own); nil uses them all.
+	Signals map[Signal]bool
+	// Progress, when set, is called after each file is read.
+	Progress func(path string, err error)
+}
+
+// Result is what was found in one file.
+type Result struct {
+	Path     string    `json:"path"`
+	Segments []Segment `json:"segments"`
+	Err      error     `json:"-"`
+	// Media is what was read of the file (nil if it couldn't be).
+	Media *Media `json:"-"`
+}
+
+func (a Analyser) use(s Signal) bool { return a.Signals == nil || a.Signals[s] }
+
+func (a Analyser) episodeWindows() Windows {
+	if a.Episode == (Windows{}) {
+		return EpisodeWindows
+	}
+	return a.Episode
+}
+
+func (a Analyser) filmWindows() Windows {
+	if a.Film == (Windows{}) {
+		return FilmWindows
+	}
+	return a.Film
+}
+
+// readAll reads files one at a time (one ffmpeg at a time keeps the load
+// low), noting errors in the results.
+func (a Analyser) readAll(ctx context.Context, paths []string, w Windows) []Result {
+	results := make([]Result, len(paths))
+	for i, p := range paths {
+		m, err := a.Reader.Read(ctx, p, w)
+		results[i] = Result{Path: p, Media: m, Err: err}
+		if a.Progress != nil {
+			a.Progress(p, err)
+		}
+	}
+	return results
+}
+
+// AnalyseSeason finds the intros and credits of a season's episodes. The
+// more episodes, the better the comparison: two are the least it can work
+// with; a whole season is best.
+func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
+	results := a.readAll(ctx, paths, a.episodeWindows())
+
+	// The windows of the files that could be read, in order.
+	var heads, tails []*Window
+	var owners []int
+	for i, r := range results {
+		if r.Err == nil {
+			heads = append(heads, r.Media.Head)
+			tails = append(tails, r.Media.Tail)
+			owners = append(owners, i)
+		}
+	}
+	var introVotes, outroVotes []*Span
+	if a.use(FromChromaprint) {
+		introVotes = a.vote(heads, minIntroMs, maxIntroMs)
+		outroVotes = a.vote(tails, minOutroMs, maxOutroMs)
+	}
+	for k, i := range owners {
+		m := results[i].Media
+		var intro, outro *Segment
+		if a.use(FromChapter) {
+			for _, s := range chapterSegments(m.Probe.Chapters, m.Probe.DurationMs) {
+				if s.Kind == Intro {
+					intro = &s
+				} else {
+					outro = &s
+				}
+			}
+		}
+		if intro == nil && introVotes[k] != nil {
+			v := introVotes[k]
+			intro = &Segment{Kind: Intro, StartMs: v.StartMs, EndMs: v.EndMs, Signal: FromChromaprint}
+		}
+		if outro == nil && outroVotes[k] != nil {
+			v := outroVotes[k]
+			end := v.EndMs
+			// Credits shared up to a few seconds from the end run to it:
+			// what follows is a logo or silence.
+			if m.Probe.DurationMs-end < 15_000 {
+				end = m.Probe.DurationMs
+			}
+			if v.StartMs > m.Probe.DurationMs/2 {
+				outro = &Segment{Kind: Outro, StartMs: v.StartMs, EndMs: end, Signal: FromChromaprint}
+			}
+		}
+		if outro == nil && a.use(FromDark) {
+			outro = darkCredits(m.Tail, m.Probe.DurationMs)
+		}
+		results[i].Segments = segments(intro, outro)
+	}
+	return results
+}
+
+// AnalyseFilm finds a film's credits: from its chapters, or from the dark
+// frames at its end. A film has no other episode to compare with, so its
+// intro is found only when a chapter names it.
+func (a Analyser) AnalyseFilm(ctx context.Context, path string) Result {
+	r := a.readAll(ctx, []string{path}, a.filmWindows())[0]
+	if r.Err != nil {
+		return r
+	}
+	m := r.Media
+	var intro, outro *Segment
+	if a.use(FromChapter) {
+		for _, s := range chapterSegments(m.Probe.Chapters, m.Probe.DurationMs) {
+			if s.Kind == Intro {
+				intro = &s
+			} else {
+				outro = &s
+			}
+		}
+	}
+	if outro == nil && a.use(FromDark) {
+		outro = darkCredits(m.Tail, m.Probe.DurationMs)
+	}
+	r.Segments = segments(intro, outro)
+	return r
+}
+
+func segments(found ...*Segment) []Segment {
+	out := []Segment{}
+	for _, s := range found {
+		if s != nil {
+			out = append(out, *s)
+		}
+	}
+	return out
+}
+
+// vote compares every pair of windows and returns, for each window, the
+// stretch most other windows share with it (nil when none does). Each pair
+// that shares a stretch of plausible length gives each side one vote for
+// it; votes for about the same stretch (boundaries within a few seconds)
+// add up, and the stretch with the most wins. With three windows or fewer
+// one vote is enough; with more, two are needed, so a stretch two
+// episodes happen to share (a song, a flashback) doesn't count.
+func (a Analyser) vote(ws []*Window, minMs, maxMs int64) []*Span {
+	n := len(ws)
+	cands := make([][]Span, n)
+	minFrames := int(float64(minMs) / FrameMs)
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			if ws[i] == nil || ws[j] == nil {
+				continue
+			}
+			for _, r := range a.Matching.SharedRuns(ws[i].Prints, ws[j].Prints, minFrames) {
+				si := Span{ws[i].Time(r.A0), ws[i].Time(r.A1)}
+				sj := Span{ws[j].Time(r.B0), ws[j].Time(r.B1)}
+				if si.Length() > maxMs {
+					continue
+				}
+				cands[i] = append(cands[i], si)
+				cands[j] = append(cands[j], sj)
+			}
+		}
+	}
+	need := 1
+	if n > 3 {
+		need = 2
+	}
+	out := make([]*Span, n)
+	for i, c := range cands {
+		out[i] = bestCluster(c, need)
+	}
+	return out
+}
+
+// near is how far apart two votes' boundaries may be and still count as
+// the same stretch.
+const near = 5_000
+
+// bestCluster picks the stretch most candidates agree on and returns the
+// median of their boundaries, or nil if fewer than need agree.
+func bestCluster(c []Span, need int) *Span {
+	var best []Span
+	for _, x := range c {
+		var agree []Span
+		for _, y := range c {
+			if abs(x.StartMs-y.StartMs) <= near && abs(x.EndMs-y.EndMs) <= near {
+				agree = append(agree, y)
+			}
+		}
+		if len(agree) > len(best) || len(agree) == len(best) && len(best) > 0 && x.Length() > best[0].Length() {
+			best = agree
+		}
+	}
+	if len(best) < need {
+		return nil
+	}
+	starts := make([]int64, len(best))
+	ends := make([]int64, len(best))
+	for i, s := range best {
+		starts[i], ends[i] = s.StartMs, s.EndMs
+	}
+	return &Span{median(starts), median(ends)}
+}
+
+func median(v []int64) int64 {
+	slices.Sort(v)
+	return v[len(v)/2]
+}
+
+func abs(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// Dark-credits settings: a frame is dark when this share of its pixels is
+// (credits are a few lines of text on black); credits are a run of dark
+// key frames at least this long that reaches the end of the file, give or
+// take a short logo.
+const (
+	darkPercent   = 85
+	minDarkMs     = 20_000
+	darkFromEndMs = 45_000
+)
+
+// darkCredits finds credits as the last run of dark key frames in the tail
+// window. One bright frame inside the run is allowed (a logo, a still).
+func darkCredits(w *Window, durationMs int64) *Segment {
+	if w == nil || len(w.Frames) == 0 {
+		return nil
+	}
+	f := w.Frames
+	// Walk back from the end to the last dark frame.
+	end := len(f) - 1
+	for end >= 0 && f[end].Dark < darkPercent {
+		end--
+	}
+	if end < 0 || durationMs-f[end].AtMs > darkFromEndMs {
+		return nil
+	}
+	start, bright := end, 0
+	for i := end - 1; i >= 0; i-- {
+		if f[i].Dark >= darkPercent {
+			start, bright = i, 0
+			continue
+		}
+		bright++
+		if bright > 1 {
+			break
+		}
+	}
+	if f[end].AtMs-f[start].AtMs < minDarkMs {
+		return nil
+	}
+	// The run starts somewhere between the bright frame before it and its
+	// first dark one; take the middle.
+	at := f[start].AtMs
+	if start > 0 {
+		at = (f[start-1].AtMs + f[start].AtMs) / 2
+	}
+	return &Segment{Kind: Outro, StartMs: at, EndMs: durationMs, Signal: FromDark}
+}
