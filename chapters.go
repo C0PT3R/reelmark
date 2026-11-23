@@ -47,6 +47,13 @@ var chapterNames = map[string]Kind{
 // "generique de fin" are the same name.
 func normalTitle(title string) string {
 	t := strings.TrimSpace(unaccent.Replace(strings.ToLower(title)))
+	// "Chapter 4 - Credits", "Part 3: End Credits": the name is the last
+	// part.
+	for _, sep := range []string{" - ", " – ", ": "} {
+		if i := strings.LastIndex(t, sep); i >= 0 {
+			t = t[i+len(sep):]
+		}
+	}
 	if rest := strings.TrimLeft(t, "0123456789"); rest != t {
 		if r := strings.TrimLeft(rest, ".)-: "); r != rest {
 			t = r // the number was a numbering ("02. ", "3) "), not a name

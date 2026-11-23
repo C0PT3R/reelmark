@@ -9,6 +9,7 @@ func TestChapterKind(t *testing.T) {
 	cases := map[string]Kind{
 		"Opening": Intro, "OP 2": Intro, "Générique": Intro, "Intro.": Intro,
 		"Ending": Outro, "End Credits": Outro, "Générique de fin": Outro, "ED1": Outro, "02. End Credits": Outro, "Open Credit Start": Intro,
+		"Chapter 4 - Credits": Outro,
 	}
 	for title, want := range cases {
 		if got, ok := ChapterKind(title); !ok || got != want {

@@ -49,7 +49,13 @@ type keySegment struct {
 type keyFile struct {
 	segments []keySegment
 	analysed map[skipspan.Kind]bool
+	// others are the key's segments of other types (recaps, previews),
+	// named, to tell why an extra one of ours may be there.
+	others []keySegment
 }
+
+// otherNames names the key's other types.
+var otherNames = map[string]string{"2": "preview", "3": "recap"}
 
 // kindOf maps the key's types to skipspan's kinds.
 var kindOf = map[string]skipspan.Kind{"0": skipspan.Intro, "1": skipspan.Outro}
@@ -77,6 +83,11 @@ func readKey(path string) (map[string]*keyFile, error) {
 		}
 		kind, ok := kindOf[c[2]]
 		if !ok {
+			if name := otherNames[c[2]]; name != "" && c[0] == "S" && len(c) == 6 {
+				s, _ := strconv.ParseInt(c[3], 10, 64)
+				e, _ := strconv.ParseInt(c[4], 10, 64)
+				get(c[1]).others = append(get(c[1]).others, keySegment{skipspan.Kind(name), s, e, c[5]})
+			}
 			continue
 		}
 		switch {
@@ -288,6 +299,11 @@ func main() {
 					case theirs == nil:
 						t.extra++
 						problem = "extra"
+						for _, o := range k.others {
+							if overlaps(ours.StartMs, ours.EndMs, o.start, o.end) {
+								problem = "extra (the key has a " + string(o.kind) + " there)"
+							}
+						}
 					case !overlaps(ours.StartMs, ours.EndMs, theirs.start, theirs.end):
 						t.wrong++
 						problem = "elsewhere"

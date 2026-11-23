@@ -75,7 +75,8 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 			owners = append(owners, i)
 		}
 	}
-	var introVotes, outroVotes []*Span
+	introVotes := make([]*Span, len(heads))
+	outroVotes := make([]*Span, len(tails))
 	if a.use(FromChromaprint) {
 		introVotes = a.vote(heads, minIntroMs, maxIntroMs)
 		outroVotes = a.vote(tails, minOutroMs, maxOutroMs)
@@ -101,7 +102,7 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 			end := v.EndMs
 			// Credits shared up to a few seconds from the end run to it:
 			// what follows is a logo or silence.
-			if m.Probe.DurationMs-end < 15_000 {
+			if m.Probe.DurationMs-end < 5_000 {
 				end = m.Probe.DurationMs
 			}
 			if v.StartMs > m.Probe.DurationMs/2 {
@@ -155,8 +156,7 @@ func segments(found ...*Segment) []Segment {
 // vote compares every pair of windows and returns, for each window, the
 // stretch most other windows share with it (nil when none does). Each pair
 // that shares a stretch of plausible length gives each side one vote for
-// it; votes for about the same stretch (boundaries within a few seconds)
-// add up, and the stretch with the most wins. With three windows or fewer
+// it; votes for the same stretch (see sameStretch) add up, and the stretch with the most wins. With three windows or fewer
 // one vote is enough; with more, two are needed, so a stretch two
 // episodes happen to share (a song, a flashback) doesn't count.
 func (a Analyser) vote(ws []*Window, minMs, maxMs int64) []*Span {
@@ -190,10 +190,6 @@ func (a Analyser) vote(ws []*Window, minMs, maxMs int64) []*Span {
 	return out
 }
 
-// near is how far apart two votes' boundaries may be and still count as
-// the same stretch.
-const near = 5_000
-
 // bestCluster picks the stretch most candidates agree on and returns the
 // median of their boundaries, or nil if fewer than need agree.
 func bestCluster(c []Span, need int) *Span {
@@ -201,7 +197,7 @@ func bestCluster(c []Span, need int) *Span {
 	for _, x := range c {
 		var agree []Span
 		for _, y := range c {
-			if abs(x.StartMs-y.StartMs) <= near && abs(x.EndMs-y.EndMs) <= near {
+			if sameStretch(x, y) {
 				agree = append(agree, y)
 			}
 		}
@@ -220,16 +216,18 @@ func bestCluster(c []Span, need int) *Span {
 	return &Span{median(starts), median(ends)}
 }
 
+// sameStretch says whether two votes are for the same stretch: they share
+// at least half of the longer one. Episodes share more or less of an
+// intro (one cuts it short, another runs the music on), so the boundaries
+// alone would split the votes.
+func sameStretch(x, y Span) bool {
+	shared := min(x.EndMs, y.EndMs) - max(x.StartMs, y.StartMs)
+	return shared > 0 && 2*shared >= max(x.Length(), y.Length())
+}
+
 func median(v []int64) int64 {
 	slices.Sort(v)
 	return v[len(v)/2]
-}
-
-func abs(v int64) int64 {
-	if v < 0 {
-		return -v
-	}
-	return v
 }
 
 // Dark-credits settings: a frame is dark when this share of its pixels is

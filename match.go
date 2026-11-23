@@ -73,7 +73,7 @@ func (m Matching) SharedRuns(a, b []uint32, minFrames int) []Run {
 				best = cur
 			}
 		}
-		if best.Len() >= minFrames && best.Matched*2 >= best.Len() && varied(a[best.A0:best.A1]) {
+		if best.Len() >= minFrames && best.Matched*2 >= best.Len() && (varied(a[best.A0:best.A1]) || varied(b[best.B0:best.B1])) {
 			runs = append(runs, best)
 		}
 	}
