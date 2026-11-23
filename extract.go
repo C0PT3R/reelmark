@@ -1,4 +1,4 @@
-package skipspan
+package reelmark
 
 import (
 	"bufio"

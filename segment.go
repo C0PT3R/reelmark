@@ -1,4 +1,4 @@
-// Package skipspan finds the intros and end credits of video files.
+// Package reelmark finds the intros and end credits of video files.
 //
 // It reads three kinds of signals:
 //
@@ -13,14 +13,14 @@
 // in milliseconds. What is read from a file is cached by the file's
 // fingerprint (its size and three pieces of it), so a second run reads
 // nothing but those pieces.
-package skipspan
+package reelmark
 
 import "fmt"
 
 // Kind is what a segment covers, named as MSFP names it.
 type Kind string
 
-// The kinds skipspan finds.
+// The kinds reelmark finds.
 const (
 	Intro Kind = "intro" // the opening titles or theme
 	Outro Kind = "outro" // the end credits
@@ -29,7 +29,7 @@ const (
 // Signal says which signal a segment came from.
 type Signal string
 
-// The signals skipspan reads.
+// The signals reelmark reads.
 const (
 	FromChapter     Signal = "chapter"     // a named chapter
 	FromChromaprint Signal = "chromaprint" // audio shared with other episodes

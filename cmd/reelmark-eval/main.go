@@ -1,9 +1,9 @@
-// Command skipspan-eval measures skipspan against another detector's
+// Command reelmark-eval measures reelmark against another detector's
 // results (an answer key), on a sample of seasons and films.
 //
 // Usage:
 //
-//	skipspan-eval -key key.tsv -sample sample.tsv -root /library [-cache dir] [-signals chapter,chromaprint,dark] [-out disagreements.tsv]
+//	reelmark-eval -key key.tsv -sample sample.tsv -root /library [-cache dir] [-signals chapter,chromaprint,dark] [-out disagreements.tsv]
 //
 // The key is a tab-separated file of two kinds of lines:
 //
@@ -35,12 +35,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/C0PT3R/skipspan"
+	"github.com/C0PT3R/reelmark"
 )
 
 // keySegment is one segment of the answer key.
 type keySegment struct {
-	kind       skipspan.Kind
+	kind       reelmark.Kind
 	start, end int64
 	source     string
 }
@@ -48,7 +48,7 @@ type keySegment struct {
 // keyFile is what the key says of one file.
 type keyFile struct {
 	segments []keySegment
-	analysed map[skipspan.Kind]bool
+	analysed map[reelmark.Kind]bool
 	// others are the key's segments of other types (recaps, previews),
 	// named, to tell why an extra one of ours may be there.
 	others []keySegment
@@ -57,8 +57,8 @@ type keyFile struct {
 // otherNames names the key's other types.
 var otherNames = map[string]string{"2": "preview", "3": "recap"}
 
-// kindOf maps the key's types to skipspan's kinds.
-var kindOf = map[string]skipspan.Kind{"0": skipspan.Intro, "1": skipspan.Outro}
+// kindOf maps the key's types to reelmark's kinds.
+var kindOf = map[string]reelmark.Kind{"0": reelmark.Intro, "1": reelmark.Outro}
 
 func readKey(path string) (map[string]*keyFile, error) {
 	f, err := os.Open(path)
@@ -70,7 +70,7 @@ func readKey(path string) (map[string]*keyFile, error) {
 	get := func(p string) *keyFile {
 		k := key[p]
 		if k == nil {
-			k = &keyFile{analysed: map[skipspan.Kind]bool{}}
+			k = &keyFile{analysed: map[reelmark.Kind]bool{}}
 			key[p] = k
 		}
 		return k
@@ -86,7 +86,7 @@ func readKey(path string) (map[string]*keyFile, error) {
 			if name := otherNames[c[2]]; name != "" && c[0] == "S" && len(c) == 6 {
 				s, _ := strconv.ParseInt(c[3], 10, 64)
 				e, _ := strconv.ParseInt(c[4], 10, 64)
-				get(c[1]).others = append(get(c[1]).others, keySegment{skipspan.Kind(name), s, e, c[5]})
+				get(c[1]).others = append(get(c[1]).others, keySegment{reelmark.Kind(name), s, e, c[5]})
 			}
 			continue
 		}
@@ -104,14 +104,14 @@ func readKey(path string) (map[string]*keyFile, error) {
 
 // pick returns the key's segment of a kind: the first intro, the last
 // credits.
-func (k *keyFile) pick(kind skipspan.Kind) *keySegment {
+func (k *keyFile) pick(kind reelmark.Kind) *keySegment {
 	var out *keySegment
 	for i := range k.segments {
 		s := &k.segments[i]
 		if s.kind != kind {
 			continue
 		}
-		if out == nil || kind == skipspan.Intro && s.start < out.start || kind == skipspan.Outro && s.start > out.start {
+		if out == nil || kind == reelmark.Intro && s.start < out.start || kind == reelmark.Outro && s.start > out.start {
 			out = s
 		}
 	}
@@ -210,8 +210,8 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	a := skipspan.Analyser{
-		Reader: skipspan.Reader{CacheDir: *cache},
+	a := reelmark.Analyser{
+		Reader: reelmark.Reader{CacheDir: *cache},
 		Progress: func(p string, err error) {
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "read error:", err)
@@ -219,9 +219,9 @@ func main() {
 		},
 	}
 	if *only != "" {
-		a.Signals = map[skipspan.Signal]bool{}
+		a.Signals = map[reelmark.Signal]bool{}
 		for _, s := range strings.Split(*only, ",") {
-			a.Signals[skipspan.Signal(s)] = true
+			a.Signals[reelmark.Signal(s)] = true
 		}
 	}
 	var dis io.Writer = io.Discard
@@ -238,7 +238,7 @@ func main() {
 	var byLabel, bySignal, bySource, byKind tallies
 	for _, line := range strings.Split(string(sample), "\n") {
 		c := strings.Split(line, "\t")
-		var results []skipspan.Result
+		var results []reelmark.Result
 		switch {
 		case len(c) == 4 && c[0] == "season":
 			n, _ := strconv.Atoi(c[3])
@@ -249,7 +249,7 @@ func main() {
 			}
 			results = a.AnalyseSeason(ctx, paths)
 		case len(c) == 3 && c[0] == "film":
-			results = []skipspan.Result{a.AnalyseFilm(ctx, filepath.Join(*root, c[2]))}
+			results = []reelmark.Result{a.AnalyseFilm(ctx, filepath.Join(*root, c[2]))}
 		default:
 			continue
 		}
@@ -265,8 +265,8 @@ func main() {
 				fmt.Fprintln(os.Stderr, "not in the key:", label)
 				continue
 			}
-			for _, kind := range []skipspan.Kind{skipspan.Intro, skipspan.Outro} {
-				var ours *skipspan.Segment
+			for _, kind := range []reelmark.Kind{reelmark.Intro, reelmark.Outro} {
+				var ours *reelmark.Segment
 				for i := range r.Segments {
 					if r.Segments[i].Kind == kind {
 						ours = &r.Segments[i]
@@ -334,7 +334,7 @@ func main() {
 
 // episodes lists a season folder's videos the key looked at, at most n.
 func episodes(dir, root string, key map[string]*keyFile, n int) []string {
-	all, err := skipspan.Videos([]string{dir})
+	all, err := reelmark.Videos([]string{dir})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return nil
@@ -342,7 +342,7 @@ func episodes(dir, root string, key map[string]*keyFile, n int) []string {
 	var out []string
 	for _, p := range all {
 		rel, _ := filepath.Rel(root, p)
-		if k := key[rel]; k != nil && (k.analysed[skipspan.Intro] || k.analysed[skipspan.Outro] || len(k.segments) > 0) {
+		if k := key[rel]; k != nil && (k.analysed[reelmark.Intro] || k.analysed[reelmark.Outro] || len(k.segments) > 0) {
 			out = append(out, p)
 		}
 		if len(out) == n {
@@ -357,10 +357,10 @@ func span(ok bool, f func() (int64, int64)) string {
 		return "-"
 	}
 	s, e := f()
-	return skipspan.Clock(s) + "-" + skipspan.Clock(e)
+	return reelmark.Clock(s) + "-" + reelmark.Clock(e)
 }
 
 func fail(err error) {
-	fmt.Fprintln(os.Stderr, "skipspan-eval:", err)
+	fmt.Fprintln(os.Stderr, "reelmark-eval:", err)
 	os.Exit(1)
 }

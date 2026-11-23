@@ -1,6 +1,6 @@
-# skipspan
+# reelmark
 
-skipspan finds the **intros** and **end credits** of video files, series
+reelmark finds the **intros** and **end credits** of video files, series
 and films, and gives them as MSFP segments: a kind (`intro` or `outro`)
 with a start and an end in milliseconds.
 
@@ -39,9 +39,9 @@ key frames only, to keep the load low.
 ## Use
 
 ```sh
-go install github.com/C0PT3R/skipspan/cmd/skipspan@latest
-skipspan -cache ~/.cache/skipspan "Show/Season 1"   # a season: its episodes compared
-skipspan -film -cache ~/.cache/skipspan film.mkv    # films, one by one
+go install github.com/C0PT3R/reelmark/cmd/reelmark@latest
+reelmark -cache ~/.cache/reelmark "Show/Season 1"   # a season: its episodes compared
+reelmark -film -cache ~/.cache/reelmark film.mkv    # films, one by one
 ```
 
 It needs `ffmpeg` and `ffprobe` with Chromaprint (`ffmpeg -muxers | grep
@@ -50,20 +50,20 @@ chromaprint`).
 As a package:
 
 ```go
-a := skipspan.Analyser{Reader: skipspan.Reader{CacheDir: dir}}
+a := reelmark.Analyser{Reader: reelmark.Reader{CacheDir: dir}}
 for _, r := range a.AnalyseSeason(ctx, episodes) {
 	fmt.Println(r.Path, r.Segments, r.Err)
 }
 film := a.AnalyseFilm(ctx, path)
 ```
 
-`cmd/skipspan-eval` measures the results against another detector's
+`cmd/reelmark-eval` measures the results against another detector's
 (found, missed, extra, boundary differences), from a key and a sample
 given as tab-separated files; see its doc comment.
 
 ## How it's made
 
-skipspan is designed by its maintainer, who makes the architecture, security and product decisions, and written by Claude (Anthropic's AI); Claude's commits carry a `Co-Authored-By: Claude` trailer. The code is checked by its unit tests and by the evaluator above; it hasn't had an independent security review yet.
+reelmark is designed by its maintainer, who makes the architecture, security and product decisions, and written by Claude (Anthropic's AI); Claude's commits carry a `Co-Authored-By: Claude` trailer. The code is checked by its unit tests and by the evaluator above; it hasn't had an independent security review yet.
 
 ## License
 

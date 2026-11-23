@@ -1,5 +1,5 @@
-/skipspan
-/skipspan-eval
+/reelmark
+/reelmark-eval
 /bin/
 *.tsv
 *.json

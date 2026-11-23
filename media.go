@@ -1,4 +1,4 @@
-package skipspan
+package reelmark
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"strconv"
 )
 
-// Media is everything skipspan reads of one file: its header and a window
+// Media is everything reelmark reads of one file: its header and a window
 // at each end. It is what the cache keeps.
 type Media struct {
 	Path        string  `json:"-"`
@@ -87,7 +87,7 @@ type Reader struct {
 // again.
 const cacheVersion = "v1"
 
-// Read returns what skipspan needs of a file, from the cache if it holds it.
+// Read returns what reelmark needs of a file, from the cache if it holds it.
 func (r Reader) Read(ctx context.Context, path string, w Windows) (*Media, error) {
 	fp, err := FileFingerprint(path)
 	if err != nil {
