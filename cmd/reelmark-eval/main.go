@@ -13,16 +13,19 @@
 //	film <label> <path>      a film, read alone
 //
 // The key says, for each file it judges and each kind it judges there,
-// where that kind of segment is, or that there is none:
+// where the segments of that kind are (one line each: a file can have two
+// intros, or credits in two parts around a scene), or that there is none:
 //
 //	<path> <kind> <start> <end> [note]   start and end in seconds (decimals allowed)
 //	<path> <kind> - - [note]             checked: no segment of that kind
 //
 // Only the files and kinds the key names are judged; the other files of a
-// season are read for the comparison only. An other detector's results
-// (-other, repeatable) are lines of <path> <kind> <startMs> <endMs>; for
-// each kind its first intro or recap and its last outro are judged, as
-// MSFP callers read them. Paths are relative to -root.
+// season are read for the comparison only. Each of the key's segments is
+// compared with the detector's segments of that kind that overlap it,
+// taken together (a detector may give credits in pieces); a detector's
+// segment that overlaps none of the key's is extra. An other detector's
+// results (-other, repeatable) are lines of <path> <kind> <startMs>
+// <endMs>. Paths are relative to -root.
 //
 // With -previews, recaps are looked for by picture, against pictures like
 // a media server's seek-bar previews (key frames, one every 10 seconds):
@@ -50,26 +53,21 @@ import (
 // span is a segment's stretch, in milliseconds.
 type span struct{ start, end int64 }
 
-// judged is what the key says of one kind in one file: a span, or nil for
-// none.
+// judged is what the key says of one kind in one file: its segments, none
+// for "there is none".
 type judged struct {
-	at   *span
+	at   []span
 	note string
 }
 
 // findings are a detector's segments: by file, by kind.
-type findings map[string]map[string]span
+type findings map[string]map[string][]span
 
-func (f findings) set(path, kind string, s span) {
+func (f findings) add(path, kind string, s span) {
 	if f[path] == nil {
-		f[path] = map[string]span{}
+		f[path] = map[string][]span{}
 	}
-	old, ok := f[path][kind]
-	// The first intro or recap, the last outro.
-	if ok && (kind == "outro" && s.start < old.start || kind != "outro" && s.start > old.start) {
-		return
-	}
-	f[path][kind] = s
+	f[path][kind] = append(f[path][kind], s)
 }
 
 func readKey(path string) (map[string]map[string]judged, error) {
@@ -82,23 +80,27 @@ func readKey(path string) (map[string]map[string]judged, error) {
 		if len(c) < 4 {
 			return nil, fmt.Errorf("%s:%d: want path, kind, start, end", path, n+1)
 		}
-		j := judged{}
-		if len(c) > 4 {
-			j.note = c[4]
+		if key[c[0]] == nil {
+			key[c[0]] = map[string]judged{}
 		}
-		if c[2] != "-" {
+		j, seen := key[c[0]][c[1]]
+		if len(c) > 4 {
+			j.note = strings.TrimSpace(j.note + " " + c[4])
+		}
+		if c[2] == "-" {
+			if seen {
+				return nil, fmt.Errorf("%s:%d: %s both none and some", path, n+1, c[1])
+			}
+		} else {
+			if seen && len(j.at) == 0 {
+				return nil, fmt.Errorf("%s:%d: %s both none and some", path, n+1, c[1])
+			}
 			s, err1 := strconv.ParseFloat(c[2], 64)
 			e, err2 := strconv.ParseFloat(c[3], 64)
 			if err1 != nil || err2 != nil || e <= s {
 				return nil, fmt.Errorf("%s:%d: bad span %q %q", path, n+1, c[2], c[3])
 			}
-			j.at = &span{int64(s * 1000), int64(e * 1000)}
-		}
-		if key[c[0]] == nil {
-			key[c[0]] = map[string]judged{}
-		}
-		if _, dup := key[c[0]][c[1]]; dup {
-			return nil, fmt.Errorf("%s:%d: %s judged twice", path, n+1, c[1])
+			j.at = append(j.at, span{int64(s * 1000), int64(e * 1000)})
 		}
 		key[c[0]][c[1]] = j
 	}
@@ -117,14 +119,7 @@ func readOther(path string) (findings, error) {
 		}
 		s, _ := strconv.ParseInt(c[2], 10, 64)
 		e, _ := strconv.ParseInt(c[3], 10, 64)
-		// Credits given in pieces (a scene between two rolls) count as
-		// one, from the first piece's start to the last one's end.
-		if old, ok := f[c[0]][c[1]]; ok && c[1] == "outro" {
-			s, e = min(s, old.start), max(e, old.end)
-			f[c[0]][c[1]] = span{s, e}
-			continue
-		}
-		f.set(c[0], c[1], span{s, e})
+		f.add(c[0], c[1], span{s, e})
 	}
 	return f, nil
 }
@@ -230,6 +225,44 @@ func judge(t *tally, key, found *span) string {
 	return ""
 }
 
+// outcome pairs one of the key's segments with what a detector found for
+// it (nil: nothing), or a detector's segment with no key segment.
+type outcome struct{ key, found *span }
+
+// pair matches the key's segments of a kind in a file with a detector's:
+// each key segment with the detector's segments overlapping it, taken
+// together; the detector's left over are extra. With no segment on either
+// side it is one "none".
+func pair(key, found []span) []outcome {
+	if len(key) == 0 && len(found) == 0 {
+		return []outcome{{}}
+	}
+	used := make([]bool, len(found))
+	var out []outcome
+	for i := range key {
+		k := &key[i]
+		var u *span
+		for j, f := range found {
+			if !overlaps(*k, f) {
+				continue
+			}
+			used[j] = true
+			if u == nil {
+				u = &span{f.start, f.end}
+			} else {
+				u.start, u.end = min(u.start, f.start), max(u.end, f.end)
+			}
+		}
+		out = append(out, outcome{k, u})
+	}
+	for j := range found {
+		if !used[j] {
+			out = append(out, outcome{nil, &found[j]})
+		}
+	}
+	return out
+}
+
 // others collects -other flags.
 type others []string
 
@@ -325,7 +358,7 @@ func main() {
 			rel, _ := filepath.Rel(*root, r.Path)
 			labels[rel] = g.label
 			for _, s := range r.Segments {
-				results["reelmark"].set(rel, string(s.Kind), span{s.StartMs, s.EndMs})
+				results["reelmark"].add(rel, string(s.Kind), span{s.StartMs, s.EndMs})
 			}
 		}
 	}
@@ -362,17 +395,15 @@ func main() {
 				if !ok {
 					continue
 				}
-				var found *span
-				if s, ok := results[d][p][kind]; ok {
-					found = &s
-				}
 				t := byGroup[g+" "+kind]
 				if t == nil {
 					t = &tally{}
 					byGroup[g+" "+kind] = t
 				}
-				if problem := judge(t, j.at, found); problem != "" {
-					fmt.Fprintf(dis, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d, labels[p], p, kind, problem, clock(found), clock(j.at), j.note)
+				for _, o := range pair(j.at, results[d][p][kind]) {
+					if problem := judge(t, o.key, o.found); problem != "" {
+						fmt.Fprintf(dis, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d, labels[p], p, kind, problem, clock(o.found), clock(o.key), j.note)
+					}
 				}
 			}
 		}
