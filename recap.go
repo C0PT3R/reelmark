@@ -34,25 +34,44 @@ type Picture struct {
 // grey, one bit per pair of neighbours (is the right one brighter?). Two
 // pictures of the same frame, scaled or compressed differently, differ by a
 // few bits; two different frames by about half.
+//
+// An episode's own start is hashed the same way, from pictures of the same
+// size (see ReadStart): the way a picture is shrunk moves a hash by a few
+// bits, so both sides must shrink alike.
 func HashPicture(img image.Image) uint64 {
+	c := cellsOf(img)
+	return hashCells(func(r, k int) uint64 { return c[r][k] })
+}
+
+// cellsOf shrinks a picture to 9 x 8 grey (0 to 255): each cell the mean
+// brightness of the pixels in it.
+func cellsOf(img image.Image) [8][9]uint64 {
 	b := img.Bounds()
-	var cells [8][9]uint64
-	var counts [8][9]uint64
+	var cells, counts [8][9]uint64
+	g, isGray := img.(*image.Gray)
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		cy := (y - b.Min.Y) * 8 / b.Dy()
 		for x := b.Min.X; x < b.Max.X; x++ {
 			cx := (x - b.Min.X) * 9 / b.Dx()
-			r, g, bl, _ := img.At(x, y).RGBA()
-			cells[cy][cx] += (299*uint64(r) + 587*uint64(g) + 114*uint64(bl)) / 1000
+			var v uint64
+			if isGray {
+				v = uint64(g.GrayAt(x, y).Y)
+			} else {
+				r, gr, bl, _ := img.At(x, y).RGBA()
+				v = (299*uint64(r) + 587*uint64(gr) + 114*uint64(bl)) / 1000 >> 8
+			}
+			cells[cy][cx] += v
 			counts[cy][cx]++
 		}
 	}
-	return hashCells(func(r, c int) uint64 {
-		if counts[r][c] == 0 {
-			return 0
+	for r := range cells {
+		for c := range cells[r] {
+			if counts[r][c] > 0 {
+				cells[r][c] /= counts[r][c]
+			}
 		}
-		return cells[r][c] / counts[r][c]
-	})
+	}
+	return cells
 }
 
 // hashGrey hashes a 9 x 8 grey picture, row by row.
@@ -77,6 +96,9 @@ func hashCells(at func(r, c int) uint64) uint64 {
 const (
 	recapFPS    = 4       // the start of an episode is decoded at this rate
 	recapReadMs = 180_000 // that much of it
+	// startW x startH: the size the start is decoded at, about a seek-bar
+	// thumbnail's.
+	startW, startH = 320, 180
 	// recapBits: two pictures are the same frame when their hashes differ
 	// by at most this many bits.
 	recapBits = 5
@@ -118,7 +140,7 @@ func (r Reader) ReadStart(ctx context.Context, path string) ([]Picture, error) {
 	}
 	var cached string
 	if r.CacheDir != "" {
-		cached = filepath.Join(r.CacheDir, cacheVersion, fp+".start2.json")
+		cached = filepath.Join(r.CacheDir, cacheVersion, fp+".start3.json")
 		if b, err := os.ReadFile(cached); err == nil {
 			var p []Picture
 			if json.Unmarshal(b, &p) == nil {
@@ -131,11 +153,13 @@ func (r Reader) ReadStart(ctx context.Context, path string) ([]Picture, error) {
 	if threads <= 0 {
 		threads = 2
 	}
-	// Pictures shrunk to 9 x 8 don't need the deblocking filter: skipping
-	// it saves about 40% of the decoding.
+	// Pictures the size of seek-bar thumbnails, hashed like them (see
+	// HashPicture). Small pictures don't need the deblocking filter:
+	// skipping it saves about 40% of the decoding.
 	cmd := exec.CommandContext(ctx, t.ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error",
 		"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-t", ms(recapReadMs), "-i", path,
-		"-an", "-sn", "-dn", "-map", "0:v:0", "-vf", fmt.Sprintf("fps=%d,scale=9:8:flags=area,format=gray", recapFPS),
+		"-an", "-sn", "-dn", "-map", "0:v:0",
+		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", recapFPS, startW, startH),
 		"-f", "rawvideo", "-")
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -143,17 +167,24 @@ func (r Reader) ReadStart(ctx context.Context, path string) ([]Picture, error) {
 		return nil, fmt.Errorf("ffmpeg %s: %w", path, err)
 	}
 	raw := out.Bytes()
-	pics := make([]Picture, 0, len(raw)/72)
-	for i := 0; i+72 <= len(raw); i += 72 {
-		cell := raw[i : i+72]
+	size := startW * startH
+	pics := make([]Picture, 0, len(raw)/size)
+	for i := 0; (i+1)*size <= len(raw); i++ {
+		img := &image.Gray{Pix: raw[i*size : (i+1)*size], Stride: startW, Rect: image.Rect(0, 0, startW, startH)}
+		cells := cellsOf(img)
 		black := true
-		for _, v := range cell {
-			if v > blackLevel {
-				black = false
-				break
+		for _, row := range cells {
+			for _, v := range row {
+				if v > blackLevel {
+					black = false
+				}
 			}
 		}
-		pics = append(pics, Picture{AtMs: int64(i/72) * 1000 / recapFPS, Hash: hashGrey(cell), Black: black})
+		pics = append(pics, Picture{
+			AtMs:  int64(i) * 1000 / recapFPS,
+			Hash:  hashCells(func(r, c int) uint64 { return cells[r][c] }),
+			Black: black,
+		})
 	}
 	if cached != "" {
 		if err := writeJSON(cached, pics); err != nil {
