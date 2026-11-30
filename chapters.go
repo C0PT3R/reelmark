@@ -39,7 +39,16 @@ var chapterNames = map[string]Kind{
 	"sigla": Intro, "sigla iniziale": Intro, "sigla finale": Outro, "titoli di coda": Outro,
 	// Japanese
 	"オープニング": Intro, "エンディング": Outro,
+	// Recaps, in several languages
+	"previously on": Recap, "previously": Recap, "recap": Recap, "last time on": Recap,
+	"precedemment": Recap, "precedemment dans": Recap, "was bisher geschah": Recap,
+	"bisher": Recap, "anteriormente": Recap, "anteriormente en": Recap,
+	"nelle puntate precedenti": Recap,
 }
+
+// eitherEnd are names used for both the opening and the end titles
+// ("Générique", "Credits"): the chapter's place in the file decides.
+var eitherEnd = map[string]bool{"generique": true, "credits": true}
 
 // normalTitle lowers a chapter title, drops accents, a leading number
 // ("02. End Credits") and a trailing one ("Opening 2", "ED1"), and trims
@@ -78,40 +87,67 @@ func ChapterKind(title string) (Kind, bool) {
 	return k, ok
 }
 
+// storyNames are credits names that a long file's chapters also use for
+// the last part of the story (a film's "Ending"); in files longer than
+// storyNamesMs they are not taken.
+var storyNames = map[string]bool{"ending": true}
+
+const storyNamesMs = 70 * 60_000
+
+// chapterKindAt is ChapterKind for a chapter starting at startMs in a file
+// lasting durationMs: a name used at both ends is an intro in the first
+// half and credits in the second.
+func chapterKindAt(title string, startMs, durationMs int64) (Kind, bool) {
+	k, ok := ChapterKind(title)
+	if ok && storyNames[normalTitle(title)] && durationMs > storyNamesMs {
+		return "", false
+	}
+	if ok && eitherEnd[normalTitle(title)] {
+		if startMs < durationMs/2 {
+			return Intro, true
+		}
+		return Outro, true
+	}
+	return k, ok
+}
+
 // Plausible lengths, in milliseconds, for each kind of segment.
 const (
-	minIntroMs = 10_000
-	maxIntroMs = 180_000
-	minOutroMs = 10_000
-	maxOutroMs = 15 * 60_000
+	minRecapMs = 10_000
+	maxRecapMs = 5 * 60_000
+	// recapLogoMs: a recap chapter that starts within this starts at 0
+	// (what comes before it is a studio logo or black).
+	recapLogoMs = 30_000
+	minIntroMs  = 10_000
+	maxIntroMs  = 180_000
+	minOutroMs  = 10_000
+	maxOutroMs  = 15 * 60_000
 )
 
 // chapterSegments returns the segments named by a file's chapters: the
-// first intro chapter in the first half of the file, the last credits
-// chapter in the second half. Chapters of implausible length are left out
-// (an "Opening" that lasts ten minutes is a scene, not titles).
+// first recap and intro chapters in the first half of the file, the last
+// credits chapter in the second half. Chapters of implausible length are
+// left out (an "Opening" that lasts ten minutes is a scene, not titles).
+// A recap chapter that starts within recapLogoMs starts at 0: what comes
+// before it is logos.
 func chapterSegments(chapters []Chapter, durationMs int64) []Segment {
-	var intro, outro *Segment
+	var recap, intro, outro *Segment
 	for _, c := range chapters {
-		kind, ok := ChapterKind(c.Title)
+		kind, ok := chapterKindAt(c.Title, c.StartMs, durationMs)
 		if !ok {
 			continue
 		}
 		s := Segment{Kind: kind, StartMs: c.StartMs, EndMs: c.EndMs, Signal: FromChapter}
 		n := s.EndMs - s.StartMs
 		switch {
+		case kind == Recap && recap == nil && c.StartMs < recapLogoMs && n >= minRecapMs && n <= maxRecapMs:
+			s.StartMs = 0
+			recap = &s
 		case kind == Intro && intro == nil && c.StartMs < durationMs/2 && n >= 5_000 && n <= 240_000:
 			intro = &s
 		case kind == Outro && c.StartMs > durationMs/2 && n >= minOutroMs && n <= maxOutroMs:
 			outro = &s
 		}
 	}
-	var out []Segment
-	if intro != nil {
-		out = append(out, *intro)
-	}
-	if outro != nil {
-		out = append(out, *outro)
-	}
-	return out
+	return segments(recap, intro, outro)
 }

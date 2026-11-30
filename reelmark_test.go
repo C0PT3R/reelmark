@@ -100,3 +100,79 @@ func TestDarkCredits(t *testing.T) {
 		t.Errorf("got %v", s)
 	}
 }
+
+func TestChapterSegmentsRecap(t *testing.T) {
+	ch := []Chapter{
+		{1_000, 14_000, "1. Studio Logo"},
+		{14_000, 149_000, "3. Previously On"},
+		{149_000, 255_000, "4. Opening Credits"},
+		{255_000, 2_900_000, "5. Scene"},
+		{2_900_000, 3_000_000, "Générique"},
+	}
+	got := chapterSegments(ch, 3_000_000)
+	want := []Segment{
+		{Recap, 0, 149_000, FromChapter},
+		{Intro, 149_000, 255_000, FromChapter},
+		{Outro, 2_900_000, 3_000_000, FromChapter},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("got %v, want %v", got[i], want[i])
+		}
+	}
+	// A film's last story chapter called "Ending" is not credits.
+	film := []Chapter{{0, 11_400_000, "Caribou Sacrifice"}, {11_400_000, 11_760_000, "Ending"}}
+	if got := chapterSegments(film, 11_760_000); len(got) != 0 {
+		t.Errorf("film: got %v", got)
+	}
+}
+
+func TestCreditsStart(t *testing.T) {
+	// Story to 10 s, black 10-12 s, names on black from 12 s, black
+	// between names at 15 s; credits were found at 16 s.
+	var f []Frame
+	for at := int64(5_000); at < 20_000; at += 250 {
+		d := 40 // story
+		switch {
+		case at >= 10_000 && at < 12_000, at >= 15_000 && at < 15_500:
+			d = 100
+		case at >= 12_000:
+			d = 98
+		}
+		f = append(f, Frame{AtMs: at, Dark: d})
+	}
+	if got := creditsStart(f, 16_000); got < 10_500 || got > 11_500 {
+		t.Errorf("creditsStart = %d, want about 11000", got)
+	}
+	// A night scene (dark, not black) before the black stays story.
+	for i := range f {
+		if f[i].AtMs < 10_000 {
+			f[i].Dark = 90
+		}
+	}
+	if got := creditsStart(f, 16_000); got < 10_500 || got > 11_500 {
+		t.Errorf("after a night scene: creditsStart = %d, want about 11000", got)
+	}
+	// No black near: unchanged.
+	if got := creditsStart(f[:10], 16_000); got != 16_000 {
+		t.Errorf("no black: got %d", got)
+	}
+}
+
+func TestBestClusterPrefersTitles(t *testing.T) {
+	// Every episode shares a 28 s prologue; most share 90 s of titles.
+	var c []Span
+	for i := 0; i < 9; i++ {
+		c = append(c, Span{0, 28_000})
+	}
+	for i := 0; i < 7; i++ {
+		c = append(c, Span{143_000 + int64(i)*100, 233_000})
+	}
+	got := bestCluster(c, 2)
+	if got == nil || got.StartMs < 140_000 {
+		t.Errorf("got %v, want the titles", got)
+	}
+}

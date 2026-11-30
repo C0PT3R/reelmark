@@ -24,6 +24,7 @@ type Kind string
 const (
 	Intro Kind = "intro" // the opening titles or theme
 	Outro Kind = "outro" // the end credits
+	Recap Kind = "recap" // clips of earlier episodes, before this one starts
 )
 
 // Signal says which signal a segment came from.
@@ -34,6 +35,10 @@ const (
 	FromChapter     Signal = "chapter"     // a named chapter
 	FromChromaprint Signal = "chromaprint" // audio shared with other episodes
 	FromDark        Signal = "dark"        // a run of dark frames near the end
+	// FromRefine is not a signal of its own: it names the step that moves
+	// a credits start to the black after the story (for measuring without
+	// it).
+	FromRefine Signal = "refine"
 )
 
 // Segment is one stretch of a file, as an MSFP segment, plus the signal

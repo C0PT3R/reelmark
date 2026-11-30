@@ -1,8 +1,8 @@
 # reelmark
 
-reelmark finds the **intros** and **end credits** of video files, series
-and films, and gives them as MSFP segments: a kind (`intro` or `outro`)
-with a start and an end in milliseconds.
+reelmark finds the **intros**, **recaps** and **end credits** of video
+files, series and films, and gives them as MSFP segments: a kind (`intro`,
+`recap` or `outro`) with a start and an end in milliseconds.
 
 ```json
 {"path":"Season 1/S01E02.mkv","segments":[{"kind":"intro","startMs":64320,"endMs":154290,"signal":"chromaprint"},{"kind":"outro","startMs":1402110,"endMs":1440000,"signal":"chapter"}]}
@@ -14,7 +14,10 @@ with a start and an end in milliseconds.
    `Credits`, `End Credits`, `Générique`, `Générique de fin`, `Vorspann`,
    `Abspann`… is taken as it is. The table of names (`chapters.go`) is
    small, open and multilingual; titles are compared lower-case, without
-   accents and numbering (`02. End Credits`, `OP 2`).
+   accents and numbering (`02. End Credits`, `OP 2`). Recap chapters
+   (`Previously On`, `Was bisher geschah`…) count from the start of the
+   file, logos included. A film's chapter called `Ending` is the end of
+   its story, not credits.
 2. **Audio shared by the episodes of a season.** The first ten and last
    eight minutes of each episode's audio are fingerprinted with Chromaprint
    (ffmpeg's `chromaprint` muxer, raw frames, one every 124 ms). Every pair
@@ -30,6 +33,11 @@ with a start and an end in milliseconds.
    least 20 s, reaching the end) is taken as credits on black. Silences are
    measured too. Films, which have no other episodes, rely on chapters and
    dark frames.
+4. **The credits' start, refined.** Whatever found the credits, their start
+   is checked on the frames around it (23 s decoded at 4 frames a second):
+   it moves back to the black after the story's last shot, through any names
+   on black, and lands in the middle of that black. Credits found by shared
+   music that end less than 40 s from the end run to it (studio logos).
 
 What is read of a file is cached by its **fingerprint** (its size and a
 hash of three 256 KiB pieces), so a second run reads only those pieces.
@@ -57,9 +65,9 @@ for _, r := range a.AnalyseSeason(ctx, episodes) {
 film := a.AnalyseFilm(ctx, path)
 ```
 
-`cmd/reelmark-eval` measures the results against another detector's
-(found, missed, extra, boundary differences), from a key and a sample
-given as tab-separated files; see its doc comment.
+`cmd/reelmark-eval` measures the results, and other detectors' results,
+against a key checked by eye on a small working sample (right within 3 s
+and 1 s, found, missed, extra, boundary differences); see its doc comment.
 
 ## How it's made
 

@@ -1,29 +1,31 @@
-// Command reelmark-eval measures reelmark against another detector's
-// results (an answer key), on a sample of seasons and films.
+// Command reelmark-eval measures reelmark, and other detectors' results,
+// against a key checked by eye, on a small working sample.
 //
 // Usage:
 //
-//	reelmark-eval -key key.tsv -sample sample.tsv -root /library [-cache dir] [-signals chapter,chromaprint,dark] [-out disagreements.tsv]
+//	reelmark-eval -key key.tsv -sample sample.tsv -root /library [-cache dir]
+//	              [-other name=results.tsv]... [-signals chapter,chromaprint,dark]
+//	              [-out disagreements.tsv]
 //
-// The key is a tab-separated file of two kinds of lines:
+// The sample lists the files to read, one per line, with a label:
 //
-//	S <path> <type> <startMs> <endMs> <source>   a segment the key found
-//	A <path> <type>                              the key looked for this type in this file
+//	episode <label> <path>   episodes with the same label are one season, compared together
+//	film <label> <path>      a film, read alone
 //
-// where <path> is relative to -root and <type> is 0 for intros, 1 for
-// credits (other types are ignored); <source> is the key's own name for
-// how it found the segment. The sample lists what to measure, one line
-// each, with a label that stands for it in the report:
+// The key says, for each file it judges and each kind it judges there,
+// where that kind of segment is, or that there is none:
 //
-//	season <label> <folder> <max episodes>
-//	film <label> <file>
+//	<path> <kind> <start> <end> [note]   start and end in seconds (decimals allowed)
+//	<path> <kind> - - [note]             checked: no segment of that kind
 //
-// The report names labels only; the disagreement list (-out) has the
-// paths, for checking by eye.
+// Only the files and kinds the key names are judged; the other files of a
+// season are read for the comparison only. An other detector's results
+// (-other, repeatable) are lines of <path> <kind> <startMs> <endMs>; for
+// each kind its first intro or recap and its last outro are judged, as
+// MSFP callers read them. Paths are relative to -root.
 package main
 
 import (
-	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -38,163 +40,211 @@ import (
 	"github.com/C0PT3R/reelmark"
 )
 
-// keySegment is one segment of the answer key.
-type keySegment struct {
-	kind       reelmark.Kind
-	start, end int64
-	source     string
+// span is a segment's stretch, in milliseconds.
+type span struct{ start, end int64 }
+
+// judged is what the key says of one kind in one file: a span, or nil for
+// none.
+type judged struct {
+	at   *span
+	note string
 }
 
-// keyFile is what the key says of one file.
-type keyFile struct {
-	segments []keySegment
-	analysed map[reelmark.Kind]bool
-	// others are the key's segments of other types (recaps, previews),
-	// named, to tell why an extra one of ours may be there.
-	others []keySegment
+// findings are a detector's segments: by file, by kind.
+type findings map[string]map[string]span
+
+func (f findings) set(path, kind string, s span) {
+	if f[path] == nil {
+		f[path] = map[string]span{}
+	}
+	old, ok := f[path][kind]
+	// The first intro or recap, the last outro.
+	if ok && (kind == "outro" && s.start < old.start || kind != "outro" && s.start > old.start) {
+		return
+	}
+	f[path][kind] = s
 }
 
-// otherNames names the key's other types.
-var otherNames = map[string]string{"2": "preview", "3": "recap"}
-
-// kindOf maps the key's types to reelmark's kinds.
-var kindOf = map[string]reelmark.Kind{"0": reelmark.Intro, "1": reelmark.Outro}
-
-func readKey(path string) (map[string]*keyFile, error) {
-	f, err := os.Open(path)
+func readKey(path string) (map[string]map[string]judged, error) {
+	lines, err := readTSV(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	key := map[string]*keyFile{}
-	get := func(p string) *keyFile {
-		k := key[p]
-		if k == nil {
-			k = &keyFile{analysed: map[reelmark.Kind]bool{}}
-			key[p] = k
+	key := map[string]map[string]judged{}
+	for n, c := range lines {
+		if len(c) < 4 {
+			return nil, fmt.Errorf("%s:%d: want path, kind, start, end", path, n+1)
 		}
-		return k
-	}
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		c := strings.Split(sc.Text(), "\t")
-		if len(c) < 3 {
-			continue
+		j := judged{}
+		if len(c) > 4 {
+			j.note = c[4]
 		}
-		kind, ok := kindOf[c[2]]
-		if !ok {
-			if name := otherNames[c[2]]; name != "" && c[0] == "S" && len(c) == 6 {
-				s, _ := strconv.ParseInt(c[3], 10, 64)
-				e, _ := strconv.ParseInt(c[4], 10, 64)
-				get(c[1]).others = append(get(c[1]).others, keySegment{reelmark.Kind(name), s, e, c[5]})
+		if c[2] != "-" {
+			s, err1 := strconv.ParseFloat(c[2], 64)
+			e, err2 := strconv.ParseFloat(c[3], 64)
+			if err1 != nil || err2 != nil || e <= s {
+				return nil, fmt.Errorf("%s:%d: bad span %q %q", path, n+1, c[2], c[3])
 			}
-			continue
+			j.at = &span{int64(s * 1000), int64(e * 1000)}
 		}
-		switch {
-		case c[0] == "A":
-			get(c[1]).analysed[kind] = true
-		case c[0] == "S" && len(c) == 6:
-			s, _ := strconv.ParseInt(c[3], 10, 64)
-			e, _ := strconv.ParseInt(c[4], 10, 64)
-			get(c[1]).segments = append(get(c[1]).segments, keySegment{kind, s, e, c[5]})
+		if key[c[0]] == nil {
+			key[c[0]] = map[string]judged{}
 		}
+		if _, dup := key[c[0]][c[1]]; dup {
+			return nil, fmt.Errorf("%s:%d: %s judged twice", path, n+1, c[1])
+		}
+		key[c[0]][c[1]] = j
 	}
-	return key, sc.Err()
+	return key, nil
 }
 
-// pick returns the key's segment of a kind: the first intro, the last
-// credits.
-func (k *keyFile) pick(kind reelmark.Kind) *keySegment {
-	var out *keySegment
-	for i := range k.segments {
-		s := &k.segments[i]
-		if s.kind != kind {
+func readOther(path string) (findings, error) {
+	lines, err := readTSV(path)
+	if err != nil {
+		return nil, err
+	}
+	f := findings{}
+	for _, c := range lines {
+		if len(c) < 4 {
 			continue
 		}
-		if out == nil || kind == reelmark.Intro && s.start < out.start || kind == reelmark.Outro && s.start > out.start {
-			out = s
+		s, _ := strconv.ParseInt(c[2], 10, 64)
+		e, _ := strconv.ParseInt(c[3], 10, 64)
+		// Credits given in pieces (a scene between two rolls) count as
+		// one, from the first piece's start to the last one's end.
+		if old, ok := f[c[0]][c[1]]; ok && c[1] == "outro" {
+			s, e = min(s, old.start), max(e, old.end)
+			f[c[0]][c[1]] = span{s, e}
+			continue
 		}
+		f.set(c[0], c[1], span{s, e})
 	}
-	return out
+	return f, nil
 }
 
-// tally counts one group's outcomes.
+// readTSV reads the non-empty lines of a tab-separated file that don't
+// start with #.
+func readTSV(path string) ([][]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out [][]string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(l) == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		out = append(out, strings.Split(l, "\t"))
+	}
+	return out, nil
+}
+
+// tally counts one detector's outcomes on one kind.
 type tally struct {
-	found, missed, extra, wrong int
-	dStart, dEnd                []int64 // boundary differences of found segments, ours minus theirs
+	found, missed, extra, elsewhere, none int
+	dStart, dEnd                          []int64 // found minus the key's, found segments only
+}
+
+// right counts the judgements a detector got right: no segment where the
+// key has none, and found ones with both ends within ms.
+func (t *tally) right(ms int64) int {
+	n := t.none
+	for i := range t.dStart {
+		if abs(t.dStart[i]) <= ms && abs(t.dEnd[i]) <= ms {
+			n++
+		}
+	}
+	return n
+}
+
+func (t *tally) total() int { return t.found + t.missed + t.extra + t.elsewhere + t.none }
+
+func (t *tally) add(o *tally) {
+	t.found += o.found
+	t.missed += o.missed
+	t.extra += o.extra
+	t.elsewhere += o.elsewhere
+	t.none += o.none
+	t.dStart = append(t.dStart, o.dStart...)
+	t.dEnd = append(t.dEnd, o.dEnd...)
 }
 
 func (t *tally) line(name string) string {
-	return fmt.Sprintf("%-26s found %3d  missed %3d  extra %3d  elsewhere %3d  |Δstart| med %5.1fs p90 %5.1fs  |Δend| med %5.1fs p90 %5.1fs  both≤3s %3.0f%%",
-		name, t.found, t.missed, t.extra, t.wrong,
-		q(t.dStart, 0.5), q(t.dStart, 0.9), q(t.dEnd, 0.5), q(t.dEnd, 0.9), t.within(3000))
+	return fmt.Sprintf("%-14s right %3d/%-3d (1s: %3d)  found %3d  missed %3d  extra %3d  elsewhere %3d  none %3d  |Δstart| med %5.1fs p90 %5.1fs  |Δend| med %5.1fs p90 %5.1fs",
+		name, t.right(3000), t.total(), t.right(1000), t.found, t.missed, t.extra, t.elsewhere, t.none,
+		q(t.dStart, 0.5), q(t.dStart, 0.9), q(t.dEnd, 0.5), q(t.dEnd, 0.9))
 }
 
-// q is the q-quantile of the absolute values, in seconds.
+func abs(v int64) int64 { return max(v, -v) }
+
+// q is the f-quantile of the absolute values, in seconds.
 func q(v []int64, f float64) float64 {
 	if len(v) == 0 {
 		return 0
 	}
 	a := make([]int64, len(v))
 	for i, x := range v {
-		a[i] = max(x, -x)
+		a[i] = abs(x)
 	}
 	slices.Sort(a)
 	return float64(a[int(f*float64(len(a)-1))]) / 1000
 }
 
-func (t *tally) within(ms int64) float64 {
-	if len(t.dStart) == 0 {
-		return 0
-	}
-	n := 0
-	for i := range t.dStart {
-		if max(t.dStart[i], -t.dStart[i]) <= ms && max(t.dEnd[i], -t.dEnd[i]) <= ms {
-			n++
+// overlaps says whether two stretches share at least half the shorter.
+func overlaps(a, b span) bool {
+	shared := min(a.end, b.end) - max(a.start, b.start)
+	return shared > 0 && 2*shared >= min(a.end-a.start, b.end-b.start)
+}
+
+// judge compares a detector's segment with the key's, adds the outcome to
+// t and says what went wrong, if anything ("" when right within 3 s).
+func judge(t *tally, key, found *span) string {
+	switch {
+	case key == nil && found == nil:
+		t.none++
+	case found == nil:
+		t.missed++
+		return "missed"
+	case key == nil:
+		t.extra++
+		return "extra"
+	case !overlaps(*key, *found):
+		t.elsewhere++
+		return "elsewhere"
+	default:
+		t.found++
+		ds, de := found.start-key.start, found.end-key.end
+		t.dStart = append(t.dStart, ds)
+		t.dEnd = append(t.dEnd, de)
+		if abs(ds) > 3000 || abs(de) > 3000 {
+			return fmt.Sprintf("off %+.1fs %+.1fs", float64(ds)/1000, float64(de)/1000)
 		}
 	}
-	return 100 * float64(n) / float64(len(t.dStart))
+	return ""
 }
 
-// tallies groups tallies by name, keeping the order names first came in.
-type tallies struct {
-	names []string
-	by    map[string]*tally
-}
+// others collects -other flags.
+type others []string
 
-func (ts *tallies) get(name string) *tally {
-	if ts.by == nil {
-		ts.by = map[string]*tally{}
-	}
-	t := ts.by[name]
-	if t == nil {
-		t = &tally{}
-		ts.by[name] = t
-		ts.names = append(ts.names, name)
-	}
-	return t
-}
+func (o *others) String() string     { return strings.Join(*o, ",") }
+func (o *others) Set(v string) error { *o = append(*o, v); return nil }
 
-func (ts *tallies) print(w io.Writer, title string) {
-	fmt.Fprintln(w, "\n"+title)
-	for _, n := range ts.names {
-		fmt.Fprintln(w, "  "+ts.by[n].line(n))
-	}
-}
-
-// overlaps says whether two stretches share at least half the shorter.
-func overlaps(a0, a1, b0, b1 int64) bool {
-	shared := min(a1, b1) - max(a0, b0)
-	return shared > 0 && 2*shared >= min(a1-a0, b1-b0)
+// group is what is read together: a season's episodes, or one film.
+type group struct {
+	film  bool
+	label string
+	paths []string
 }
 
 func main() {
-	keyPath := flag.String("key", "", "answer key (TSV)")
+	keyPath := flag.String("key", "", "key checked by eye (TSV)")
 	samplePath := flag.String("sample", "", "sample (TSV)")
 	root := flag.String("root", "", "library folder the paths are relative to")
 	cache := flag.String("cache", "", "cache folder")
 	out := flag.String("out", "", "disagreement list to write (TSV)")
 	only := flag.String("signals", "", "signals to use, comma-separated (all if empty)")
+	var otherFlags others
+	flag.Var(&otherFlags, "other", "another detector's results, name=file.tsv (repeatable)")
 	flag.Parse()
 	if *keyPath == "" || *samplePath == "" || *root == "" {
 		flag.Usage()
@@ -206,10 +256,25 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	sample, err := os.ReadFile(*samplePath)
+	sample, err := readTSV(*samplePath)
 	if err != nil {
 		fail(err)
 	}
+	detectors := []string{"reelmark"}
+	results := map[string]findings{"reelmark": {}}
+	for _, o := range otherFlags {
+		name, file, ok := strings.Cut(o, "=")
+		if !ok {
+			fail(fmt.Errorf("-other %q: want name=file", o))
+		}
+		f, err := readOther(file)
+		if err != nil {
+			fail(err)
+		}
+		detectors = append(detectors, name)
+		results[name] = f
+	}
+
 	a := reelmark.Analyser{
 		Reader: reelmark.Reader{CacheDir: *cache},
 		Progress: func(p string, err error) {
@@ -224,140 +289,110 @@ func main() {
 			a.Signals[reelmark.Signal(s)] = true
 		}
 	}
+
+	var groups []*group
+	for _, c := range sample {
+		if len(c) < 3 || c[0] != "episode" && c[0] != "film" {
+			continue
+		}
+		last := len(groups) - 1
+		if c[0] == "film" || last < 0 || groups[last].label != c[1] {
+			groups = append(groups, &group{film: c[0] == "film", label: c[1]})
+			last++
+		}
+		groups[last].paths = append(groups[last].paths, filepath.Join(*root, c[2]))
+	}
+	labels := map[string]string{} // path read → its label
+	for _, g := range groups {
+		var rs []reelmark.Result
+		if g.film {
+			rs = []reelmark.Result{a.AnalyseFilm(ctx, g.paths[0])}
+		} else {
+			rs = a.AnalyseSeason(ctx, g.paths)
+		}
+		for _, r := range rs {
+			rel, _ := filepath.Rel(*root, r.Path)
+			labels[rel] = g.label
+			for _, s := range r.Segments {
+				results["reelmark"].set(rel, string(s.Kind), span{s.StartMs, s.EndMs})
+			}
+		}
+	}
+
 	var dis io.Writer = io.Discard
 	if *out != "" {
-		f, err := os.OpenFile(*out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		f, err := os.Create(*out)
 		if err != nil {
 			fail(err)
 		}
 		defer f.Close()
 		dis = f
-		fmt.Fprintln(dis, "label\tpath\tkind\tproblem\tours\ttheirs\tour signal\ttheir source")
+		fmt.Fprintln(dis, "detector\tlabel\tpath\tkind\tproblem\tfound\tkey\tnote")
 	}
-
-	var byLabel, bySignal, bySource, byKind tallies
-	for _, line := range strings.Split(string(sample), "\n") {
-		c := strings.Split(line, "\t")
-		var results []reelmark.Result
-		switch {
-		case len(c) == 4 && c[0] == "season":
-			n, _ := strconv.Atoi(c[3])
-			paths := episodes(filepath.Join(*root, c[2]), *root, key, n)
-			if len(paths) == 0 {
-				fmt.Fprintln(os.Stderr, "no episodes for", c[1])
-				continue
-			}
-			results = a.AnalyseSeason(ctx, paths)
-		case len(c) == 3 && c[0] == "film":
-			results = []reelmark.Result{a.AnalyseFilm(ctx, filepath.Join(*root, c[2]))}
-		default:
+	var paths []string
+	for p := range key {
+		if _, read := labels[p]; !read {
+			fmt.Fprintln(os.Stderr, "judged but not in the sample:", p)
 			continue
 		}
-		label, group := c[1], c[0]
-		fmt.Fprintf(os.Stderr, "%s: %d files\n", label, len(results))
-		for _, r := range results {
-			if r.Err != nil {
-				continue
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	kinds := []string{"intro", "recap", "outro"}
+	for _, d := range detectors {
+		byGroup := map[string]*tally{} // "series outro" → tally
+		for _, p := range paths {
+			g := "series"
+			if strings.HasPrefix(labels[p], "film") {
+				g = "film"
 			}
-			rel, _ := filepath.Rel(*root, r.Path)
-			k := key[rel]
-			if k == nil {
-				fmt.Fprintln(os.Stderr, "not in the key:", label)
-				continue
-			}
-			for _, kind := range []reelmark.Kind{reelmark.Intro, reelmark.Outro} {
-				var ours *reelmark.Segment
-				for i := range r.Segments {
-					if r.Segments[i].Kind == kind {
-						ours = &r.Segments[i]
-					}
+			for _, kind := range kinds {
+				j, ok := key[p][kind]
+				if !ok {
+					continue
 				}
-				theirs := k.pick(kind)
-				if !k.analysed[kind] && theirs == nil {
-					continue // the key never looked: nothing to judge
+				var found *span
+				if s, ok := results[d][p][kind]; ok {
+					found = &s
 				}
-				signal, source := "none", "none"
-				if ours != nil {
-					signal = string(ours.Signal)
+				t := byGroup[g+" "+kind]
+				if t == nil {
+					t = &tally{}
+					byGroup[g+" "+kind] = t
 				}
-				if theirs != nil {
-					source = "source " + theirs.source
-				}
-				ts := []*tally{
-					byLabel.get(label + " " + string(kind)),
-					bySignal.get(string(kind) + " ours:" + signal),
-					bySource.get(string(kind) + " theirs:" + source),
-					byKind.get(group + " " + string(kind)),
-				}
-				problem := ""
-				for _, t := range ts {
-					switch {
-					case ours == nil && theirs == nil:
-					case ours == nil:
-						t.missed++
-						problem = "missed"
-					case theirs == nil:
-						t.extra++
-						problem = "extra"
-						for _, o := range k.others {
-							if overlaps(ours.StartMs, ours.EndMs, o.start, o.end) {
-								problem = "extra (the key has a " + string(o.kind) + " there)"
-							}
-						}
-					case !overlaps(ours.StartMs, ours.EndMs, theirs.start, theirs.end):
-						t.wrong++
-						problem = "elsewhere"
-					default:
-						t.found++
-						ds, de := ours.StartMs-theirs.start, ours.EndMs-theirs.end
-						t.dStart = append(t.dStart, ds)
-						t.dEnd = append(t.dEnd, de)
-						if max(ds, -ds) > 3000 || max(de, -de) > 3000 {
-							problem = fmt.Sprintf("boundaries %+.1fs %+.1fs", float64(ds)/1000, float64(de)/1000)
-						}
-					}
-				}
-				if problem != "" {
-					fmt.Fprintf(dis, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", label, rel, kind, problem,
-						span(ours != nil, func() (int64, int64) { return ours.StartMs, ours.EndMs }),
-						span(theirs != nil, func() (int64, int64) { return theirs.start, theirs.end }),
-						signal, source)
+				if problem := judge(t, j.at, found); problem != "" {
+					fmt.Fprintf(dis, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d, labels[p], p, kind, problem, clock(found), clock(j.at), j.note)
 				}
 			}
 		}
+		fmt.Printf("\n%s\n", d)
+		all := &tally{}
+		for _, kind := range kinds {
+			k := &tally{}
+			for _, g := range []string{"series", "film"} {
+				if t := byGroup[g+" "+kind]; t != nil {
+					k.add(t)
+				}
+			}
+			all.add(k)
+			fmt.Println("  " + k.line(kind))
+		}
+		for _, g := range []string{"series", "film"} {
+			for _, kind := range kinds {
+				if t := byGroup[g+" "+kind]; t != nil {
+					fmt.Println("  " + t.line(g+" "+kind))
+				}
+			}
+		}
+		fmt.Println("  " + all.line("all"))
 	}
-	byKind.print(os.Stdout, "By kind of title")
-	bySignal.print(os.Stdout, "By our signal")
-	bySource.print(os.Stdout, "By the key's source")
-	byLabel.print(os.Stdout, "By sample entry")
 }
 
-// episodes lists a season folder's videos the key looked at, at most n.
-func episodes(dir, root string, key map[string]*keyFile, n int) []string {
-	all, err := reelmark.Videos([]string{dir})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return nil
-	}
-	var out []string
-	for _, p := range all {
-		rel, _ := filepath.Rel(root, p)
-		if k := key[rel]; k != nil && (k.analysed[reelmark.Intro] || k.analysed[reelmark.Outro] || len(k.segments) > 0) {
-			out = append(out, p)
-		}
-		if len(out) == n {
-			break
-		}
-	}
-	return out
-}
-
-func span(ok bool, f func() (int64, int64)) string {
-	if !ok {
+func clock(s *span) string {
+	if s == nil {
 		return "-"
 	}
-	s, e := f()
-	return reelmark.Clock(s) + "-" + reelmark.Clock(e)
+	return reelmark.Clock(s.start) + "-" + reelmark.Clock(s.end)
 }
 
 func fail(err error) {

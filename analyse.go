@@ -83,12 +83,15 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 	}
 	for k, i := range owners {
 		m := results[i].Media
-		var intro, outro *Segment
+		var recap, intro, outro *Segment
 		if a.use(FromChapter) {
 			for _, s := range chapterSegments(m.Probe.Chapters, m.Probe.DurationMs) {
-				if s.Kind == Intro {
+				switch s.Kind {
+				case Recap:
+					recap = &s
+				case Intro:
 					intro = &s
-				} else {
+				default:
 					outro = &s
 				}
 			}
@@ -100,9 +103,10 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 		if outro == nil && outroVotes[k] != nil {
 			v := outroVotes[k]
 			end := v.EndMs
-			// Credits shared up to a few seconds from the end run to it:
-			// what follows is a logo or silence.
-			if m.Probe.DurationMs-end < 5_000 {
+			// Credits shared up to creditsTailMs from the end run to it:
+			// what follows is studio logos (an anime's sketch and
+			// next-episode preview last longer).
+			if m.Probe.DurationMs-end < creditsTailMs {
 				end = m.Probe.DurationMs
 			}
 			if v.StartMs > m.Probe.DurationMs/2 {
@@ -112,7 +116,8 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 		if outro == nil && a.use(FromDark) {
 			outro = darkCredits(m.Tail, m.Probe.DurationMs)
 		}
-		results[i].Segments = segments(intro, outro)
+		a.refineOutro(ctx, m.Path, outro)
+		results[i].Segments = segments(recap, intro, outro)
 	}
 	return results
 }
@@ -129,9 +134,10 @@ func (a Analyser) AnalyseFilm(ctx context.Context, path string) Result {
 	var intro, outro *Segment
 	if a.use(FromChapter) {
 		for _, s := range chapterSegments(m.Probe.Chapters, m.Probe.DurationMs) {
-			if s.Kind == Intro {
+			switch s.Kind {
+			case Intro:
 				intro = &s
-			} else {
+			case Outro:
 				outro = &s
 			}
 		}
@@ -139,6 +145,7 @@ func (a Analyser) AnalyseFilm(ctx context.Context, path string) Result {
 	if outro == nil && a.use(FromDark) {
 		outro = darkCredits(m.Tail, m.Probe.DurationMs)
 	}
+	a.refineOutro(ctx, m.Path, outro)
 	r.Segments = segments(intro, outro)
 	return r
 }
@@ -191,9 +198,12 @@ func (a Analyser) vote(ws []*Window, minMs, maxMs int64) []*Span {
 }
 
 // bestCluster picks the stretch most candidates agree on and returns the
-// median of their boundaries, or nil if fewer than need agree.
+// median of their boundaries, or nil if fewer than need agree. A stretch
+// at least twice as long that at least half as many agree on wins over
+// it: a season can share a short prologue and its titles, and the titles
+// are the longer.
 func bestCluster(c []Span, need int) *Span {
-	var best []Span
+	var groups [][]Span
 	for _, x := range c {
 		var agree []Span
 		for _, y := range c {
@@ -201,19 +211,34 @@ func bestCluster(c []Span, need int) *Span {
 				agree = append(agree, y)
 			}
 		}
-		if len(agree) > len(best) || len(agree) == len(best) && len(best) > 0 && x.Length() > best[0].Length() {
-			best = agree
+		groups = append(groups, agree)
+	}
+	var best []Span
+	for _, g := range groups {
+		if len(g) > len(best) || len(g) == len(best) && len(best) > 0 && spanOf(g).Length() > spanOf(best).Length() {
+			best = g
 		}
 	}
 	if len(best) < need {
 		return nil
 	}
+	for _, g := range groups {
+		if len(g) >= need && 2*len(g) >= len(best) && spanOf(g).Length() >= 2*spanOf(best).Length() {
+			best = g
+		}
+	}
+	s := spanOf(best)
+	return &s
+}
+
+// spanOf is the median of a group of spans' boundaries.
+func spanOf(best []Span) Span {
 	starts := make([]int64, len(best))
 	ends := make([]int64, len(best))
 	for i, s := range best {
 		starts[i], ends[i] = s.StartMs, s.EndMs
 	}
-	return &Span{median(starts), median(ends)}
+	return Span{median(starts), median(ends)}
 }
 
 // sameStretch says whether two votes are for the same stretch: they share
@@ -229,6 +254,10 @@ func median(v []int64) int64 {
 	slices.Sort(v)
 	return v[len(v)/2]
 }
+
+// creditsTailMs: credits found by shared music that end this close to the
+// end of the file run to it.
+const creditsTailMs = 40_000
 
 // Dark-credits settings: a frame is dark when this share of its pixels is
 // (credits are a few lines of text on black); credits are a run of dark
