@@ -33,7 +33,17 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
    least 20 s, reaching the end) is taken as credits on black. Silences are
    measured too. Films, which have no other episodes, rely on chapters and
    dark frames.
-4. **The credits' start, refined.** Whatever found the credits, their start
+4. **Recaps by picture**, when the caller has pictures of the season's
+   episodes (a media server's seek-bar previews, one every few seconds):
+   the first three minutes of an episode are decoded at 4 pictures a
+   second, shrunk to 9 x 8 grey and hashed, and compared with the pictures
+   of up to five earlier episodes. A recap is a run of pictures seen
+   before, from near the start, carried on to the black that ends it.
+   Pictures seen at about the same time in earlier episodes' starts are
+   an opening every episode repeats (a prologue, a narration, logos), and
+   a generic picture that matches moments far apart counts for nothing.
+   Recap chapters (`Previously On`…) win over pictures.
+5. **The credits' start, refined.** Whatever found the credits, their start
    is checked on the frames around it (23 s decoded at 4 frames a second):
    it moves back to the black after the story's last shot, through any names
    on black, and lands in the middle of that black. Credits found by shared

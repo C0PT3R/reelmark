@@ -5,7 +5,7 @@
 //
 //	reelmark-eval -key key.tsv -sample sample.tsv -root /library [-cache dir]
 //	              [-other name=results.tsv]... [-signals chapter,chromaprint,dark]
-//	              [-out disagreements.tsv]
+//	              [-previews dir] [-out disagreements.tsv]
 //
 // The sample lists the files to read, one per line, with a label:
 //
@@ -23,14 +23,21 @@
 // (-other, repeatable) are lines of <path> <kind> <startMs> <endMs>; for
 // each kind its first intro or recap and its last outro are judged, as
 // MSFP callers read them. Paths are relative to -root.
+//
+// With -previews, recaps are looked for by picture, against pictures like
+// a media server's seek-bar previews (key frames, one every 10 seconds):
+// they are made with ffmpeg and kept in dir, one file of hexadecimal hashes
+// per video, named after it.
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -243,6 +250,7 @@ func main() {
 	cache := flag.String("cache", "", "cache folder")
 	out := flag.String("out", "", "disagreement list to write (TSV)")
 	only := flag.String("signals", "", "signals to use, comma-separated (all if empty)")
+	previews := flag.String("previews", "", "folder of seek-bar-like picture hashes (made when missing); enables recaps by picture")
 	var otherFlags others
 	flag.Var(&otherFlags, "other", "another detector's results, name=file.tsv (repeatable)")
 	flag.Parse()
@@ -282,6 +290,9 @@ func main() {
 				fmt.Fprintln(os.Stderr, "read error:", err)
 			}
 		},
+	}
+	if *previews != "" {
+		a.Pictures = func(path string) []reelmark.Picture { return previewPictures(*previews, path) }
 	}
 	if *only != "" {
 		a.Signals = map[reelmark.Signal]bool{}
@@ -398,4 +409,54 @@ func clock(s *span) string {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "reelmark-eval:", err)
 	os.Exit(1)
+}
+
+// previewPictures returns the pictures of a video like its seek-bar
+// previews (key frames, one every 10 s), hashed, from dir or made there.
+func previewPictures(dir, path string) []reelmark.Picture {
+	name := filepath.Join(dir, strings.ReplaceAll(filepath.Base(path), " ", "_")+".txt")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		cmd := exec.Command("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "4",
+			"-skip_frame", "nokey", "-i", path, "-an", "-sn", "-dn", "-map", "0:v:0",
+			"-vf", "fps=1/10,scale=9:8:flags=area,format=gray", "-f", "rawvideo", "-")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "previews:", err)
+			return nil
+		}
+		var sb strings.Builder
+		raw := out.Bytes()
+		for i := 0; i+72 <= len(raw); i += 72 {
+			fmt.Fprintf(&sb, "%x\n", hashGrey(raw[i:i+72]))
+		}
+		os.MkdirAll(dir, 0o755)
+		if err := os.WriteFile(name, []byte(sb.String()), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "previews:", err)
+		}
+		b = []byte(sb.String())
+	}
+	var pics []reelmark.Picture
+	for i, f := range strings.Fields(string(b)) {
+		h, err := strconv.ParseUint(f, 16, 64)
+		if err == nil {
+			pics = append(pics, reelmark.Picture{AtMs: int64(i) * 10_000, Hash: h})
+		}
+	}
+	return pics
+}
+
+// hashGrey is reelmark's difference hash of a 9 x 8 grey picture.
+func hashGrey(p []byte) uint64 {
+	var h uint64
+	for r := 0; r < 8; r++ {
+		for c := 0; c < 8; c++ {
+			h <<= 1
+			if p[r*9+c] < p[r*9+c+1] {
+				h |= 1
+			}
+		}
+	}
+	return h
 }

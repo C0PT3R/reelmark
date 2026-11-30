@@ -18,7 +18,15 @@ type Analyser struct {
 	Signals map[Signal]bool
 	// Progress, when set, is called after each file is read.
 	Progress func(path string, err error)
+	// Pictures, when set, gives the pictures the caller already has of an
+	// episode (its seek-bar previews), hashed with HashPicture, in time
+	// order; nil when it has none. Recaps are found by picture only with
+	// them.
+	Pictures func(path string) []Picture
 }
+
+// recapEarlier is how many episodes before one a recap is looked for in.
+const recapEarlier = 5
 
 // Result is what was found in one file.
 type Result struct {
@@ -106,7 +114,7 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 			// Credits shared up to creditsTailMs from the end run to it:
 			// what follows is studio logos (an anime's sketch and
 			// next-episode preview last longer).
-			if m.Probe.DurationMs-end < creditsTailMs {
+			if runsToEnd(m.Tail, end, m.Probe.DurationMs) {
 				end = m.Probe.DurationMs
 			}
 			if v.StartMs > m.Probe.DurationMs/2 {
@@ -115,6 +123,9 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 		}
 		if outro == nil && a.use(FromDark) {
 			outro = darkCredits(m.Tail, m.Probe.DurationMs)
+		}
+		if recap == nil && a.Pictures != nil && a.use(FromPictures) {
+			recap = a.pictureRecap(ctx, results, owners[:k], m, intro)
 		}
 		a.refineOutro(ctx, m.Path, outro)
 		results[i].Segments = segments(recap, intro, outro)
@@ -255,9 +266,31 @@ func median(v []int64) int64 {
 	return v[len(v)/2]
 }
 
-// creditsTailMs: credits found by shared music that end this close to the
-// end of the file run to it.
-const creditsTailMs = 40_000
+// Credits found by shared music that end close to the end of the file run
+// to it when what follows is studio logos: shorter than shortTailMs, or
+// shorter than creditsTailMs and mostly silent. An anime's next-episode
+// preview after its ending song is longer than shortTailMs, and has sound.
+const (
+	shortTailMs   = 20_000
+	creditsTailMs = 40_000
+)
+
+// runsToEnd says whether credits ending at endMs run to the end of a file
+// lasting durationMs (see creditsTailMs).
+func runsToEnd(w *Window, endMs, durationMs int64) bool {
+	rest := durationMs - endMs
+	if rest < shortTailMs {
+		return true
+	}
+	if rest >= creditsTailMs || w == nil {
+		return false
+	}
+	var silent int64
+	for _, s := range w.Silences {
+		silent += max(0, min(s.EndMs, durationMs)-max(s.StartMs, endMs))
+	}
+	return 2*silent >= rest
+}
 
 // Dark-credits settings: a frame is dark when this share of its pixels is
 // (credits are a few lines of text on black); credits are a run of dark
@@ -305,4 +338,41 @@ func darkCredits(w *Window, durationMs int64) *Segment {
 		at = (f[start-1].AtMs + f[start].AtMs) / 2
 	}
 	return &Segment{Kind: Outro, StartMs: at, EndMs: durationMs, Signal: FromDark}
+}
+
+// pictureRecap looks for a recap at the start of m by its pictures,
+// against the pictures of the episodes before it (results[before]).
+func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []int, m *Media, intro *Segment) *Segment {
+	var earlier [][]Picture
+	for j := len(before) - 1; j >= 0 && len(earlier) < recapEarlier; j-- {
+		if p := a.Pictures(results[before[j]].Path); len(p) > 0 {
+			earlier = append(earlier, p)
+		}
+	}
+	if len(earlier) == 0 {
+		return nil
+	}
+	start, err := a.Reader.ReadStart(ctx, m.Path)
+	if err != nil {
+		return nil
+	}
+	// The earlier episodes' own starts tell what every episode repeats at
+	// its start (a prologue, a narration, logos): that is no recap.
+	var starts [][]Picture
+	for j := len(before) - 1; j >= 0 && len(starts) < recapEarlier; j-- {
+		if p, err := a.Reader.ReadStart(ctx, results[before[j]].Path); err == nil {
+			starts = append(starts, p)
+		}
+	}
+	seen := seenBefore(start, earlier)
+	for i, r := range repeatedOpening(start, starts) {
+		if r {
+			seen[i] = false
+		}
+	}
+	var stop int64
+	if intro != nil {
+		stop = intro.StartMs
+	}
+	return recapFromPictures(start, seen, stop)
 }

@@ -1,6 +1,8 @@
 package reelmark
 
 import (
+	"image"
+	"image/color"
 	"math/rand/v2"
 	"testing"
 )
@@ -174,5 +176,45 @@ func TestBestClusterPrefersTitles(t *testing.T) {
 	got := bestCluster(c, 2)
 	if got == nil || got.StartMs < 140_000 {
 		t.Errorf("got %v, want the titles", got)
+	}
+}
+
+func TestHashPicture(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	grey := make([]byte, 72)
+	img := image.NewGray(image.Rect(0, 0, 90, 80))
+	for i := range grey {
+		grey[i] = byte(r.IntN(256))
+	}
+	for y := 0; y < 80; y++ {
+		for x := 0; x < 90; x++ {
+			img.SetGray(x, y, color.Gray{grey[(y/10)*9+x/10]})
+		}
+	}
+	if a, b := HashPicture(img), hashGrey(grey); a != b {
+		t.Errorf("HashPicture %x, hashGrey %x", a, b)
+	}
+}
+
+func TestRecapFromPictures(t *testing.T) {
+	// 4 pictures a second for 3 minutes; seen before: a few between 2 s
+	// and 50 s, one at 120 s (a flashback later on).
+	var start []Picture
+	for at := int64(0); at < 180_000; at += 250 {
+		start = append(start, Picture{AtMs: at})
+	}
+	seen := make([]bool, len(start))
+	for _, at := range []int64{2_000, 9_000, 23_000, 31_000, 49_000, 120_000} {
+		seen[at/250] = true
+	}
+	got := recapFromPictures(start, seen, 0)
+	if got == nil || got.StartMs != 0 || got.EndMs != 49_250 {
+		t.Errorf("got %v", got)
+	}
+	// One picture alone is no recap.
+	one := make([]bool, len(start))
+	one[8] = true
+	if got := recapFromPictures(start, one, 0); got != nil {
+		t.Errorf("one picture: got %v", got)
 	}
 }
