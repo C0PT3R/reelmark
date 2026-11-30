@@ -106,6 +106,9 @@ type Window struct {
 type Frame struct {
 	AtMs int64 `json:"t"`
 	Dark int   `json:"d"`
+	// Mean is the frame's mean brightness, 0 to 255 (set by ReadFrames
+	// only).
+	Mean float64 `json:"m,omitempty"`
 }
 
 // FrameMs is how long one Chromaprint frame lasts: Chromaprint hashes

@@ -300,6 +300,7 @@ const (
 	darkPercent   = 85
 	minDarkMs     = 20_000
 	darkFromEndMs = 45_000
+	darkBrightMs  = 6_000
 )
 
 // darkCredits finds credits as the last run of dark key frames in the tail
@@ -317,14 +318,18 @@ func darkCredits(w *Window, durationMs int64) *Segment {
 	if end < 0 || durationMs-f[end].AtMs > darkFromEndMs {
 		return nil
 	}
-	start, bright := end, 0
+	// Back through dark frames; a short bright stretch inside (a studio
+	// logo, a picture beside the names) is allowed.
+	start, brightFrom := end, int64(-1)
 	for i := end - 1; i >= 0; i-- {
 		if f[i].Dark >= darkPercent {
-			start, bright = i, 0
+			start, brightFrom = i, -1
 			continue
 		}
-		bright++
-		if bright > 1 {
+		if brightFrom < 0 {
+			brightFrom = f[i+1].AtMs
+		}
+		if brightFrom-f[i].AtMs > darkBrightMs {
 			break
 		}
 	}

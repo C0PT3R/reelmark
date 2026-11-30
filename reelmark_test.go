@@ -218,3 +218,50 @@ func TestRecapFromPictures(t *testing.T) {
 		t.Errorf("one picture: got %v", got)
 	}
 }
+
+// frames4 makes frames 4 a second from 0 with the given darkness and mean
+// brightness for each second.
+func frames4(secs []struct {
+	dark int
+	mean float64
+	grain bool
+}) []Frame {
+	var f []Frame
+	for s, x := range secs {
+		for q := 0; q < 4; q++ {
+			m := x.mean
+			if x.grain {
+				m += float64(q%2) * 0.05
+			}
+			f = append(f, Frame{AtMs: int64(s*1000 + q*250), Dark: x.dark, Mean: m})
+		}
+	}
+	return f
+}
+
+func TestNamesBefore(t *testing.T) {
+	type sec = struct {
+		dark  int
+		mean  float64
+		grain bool
+	}
+	var secs []sec
+	for i := 0; i < 10; i++ { // a dark, still shot of the story: grain
+		secs = append(secs, sec{92, 12, true})
+	}
+	secs = append(secs, sec{100, 2, false}, sec{100, 2, false}) // black 10-12 s
+	for i := 0; i < 8; i++ {                                    // names 12-20 s, a card a second
+		secs = append(secs, sec{96, 4 + float64(i%3), false})
+	}
+	for i := 0; i < 12; i++ { // studio logos 20-32 s, bright
+		secs = append(secs, sec{10, 120, true})
+	}
+	for i := 0; i < 6; i++ { // more names 32-38 s: where the music was found
+		secs = append(secs, sec{95, 5, false})
+	}
+	f := frames4(secs)
+	got := namesBefore(f, 35_000)
+	if got < 10_000 || got > 12_000 {
+		t.Errorf("namesBefore = %d, want the black at 10-12 s", got)
+	}
+}
