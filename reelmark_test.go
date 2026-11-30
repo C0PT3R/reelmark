@@ -222,8 +222,8 @@ func TestRecapFromPictures(t *testing.T) {
 // frames4 makes frames 4 a second from 0 with the given darkness and mean
 // brightness for each second.
 func frames4(secs []struct {
-	dark int
-	mean float64
+	dark  int
+	mean  float64
 	grain bool
 }) []Frame {
 	var f []Frame
