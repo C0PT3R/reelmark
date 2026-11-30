@@ -27,7 +27,9 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
    notes are left out (they match anything quiet). Each pair votes for the
    stretch on both sides; votes within a few seconds of each other add up,
    and the stretch most others share wins, if its length is plausible
-   (intros 10 s to 3 min, credits 10 s to 15 min).
+   (intros 10 s to 3 min, credits 10 s to 15 min). An opening most
+   episodes share before their titles, from their very start (a narrated
+   prologue, a series' spoken introduction), is a second intro.
 3. **Dark frames at the end**, for credits: the key frames of the last
    minutes are decoded small and grey, and a run of mostly black ones (at
    least 20 s, reaching the end) is taken as credits on black. Silences are

@@ -85,9 +85,10 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 	}
 	introVotes := make([]*Span, len(heads))
 	outroVotes := make([]*Span, len(tails))
+	headCands := make([][]Span, len(heads))
 	if a.use(FromChromaprint) {
-		introVotes = a.vote(heads, minIntroMs, maxIntroMs)
-		outroVotes = a.vote(tails, minOutroMs, maxOutroMs)
+		introVotes, headCands = a.vote(heads, minIntroMs, maxIntroMs)
+		outroVotes, _ = a.vote(tails, minOutroMs, maxOutroMs)
 	}
 	for k, i := range owners {
 		m := results[i].Media
@@ -127,8 +128,12 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 		if recap == nil && a.Pictures != nil && a.use(FromPictures) {
 			recap = a.pictureRecap(ctx, results, owners[:k], m, intro)
 		}
+		var opening *Segment
+		if a.use(FromChromaprint) {
+			opening = openingBefore(headCands[k], intro, recap, len(heads))
+		}
 		a.refineOutro(ctx, m.Path, outro)
-		results[i].Segments = segments(recap, intro, outro)
+		results[i].Segments = segments(recap, opening, intro, outro)
 	}
 	return results
 }
@@ -177,7 +182,7 @@ func segments(found ...*Segment) []Segment {
 // it; votes for the same stretch (see sameStretch) add up, and the stretch with the most wins. With three windows or fewer
 // one vote is enough; with more, two are needed, so a stretch two
 // episodes happen to share (a song, a flashback) doesn't count.
-func (a Analyser) vote(ws []*Window, minMs, maxMs int64) []*Span {
+func (a Analyser) vote(ws []*Window, minMs, maxMs int64) ([]*Span, [][]Span) {
 	n := len(ws)
 	cands := make([][]Span, n)
 	minFrames := int(float64(minMs) / FrameMs)
@@ -205,7 +210,50 @@ func (a Analyser) vote(ws []*Window, minMs, maxMs int64) []*Span {
 	for i, c := range cands {
 		out[i] = bestCluster(c, need)
 	}
-	return out
+	return out, cands
+}
+
+// Openings every episode repeats before its titles (a narrated prologue,
+// a series' spoken introduction) are a second intro: shared by at least
+// half the other episodes, starting within openingStartMs of the start
+// and ending before the titles (and outside a recap).
+const openingStartMs = 15_000
+
+// openingBefore finds such an opening among an episode's shared stretches
+// (its votes, see vote), given its intro and recap; nil when there is
+// none. n is the number of episodes compared.
+func openingBefore(cands []Span, intro, recap *Segment, n int) *Segment {
+	if intro == nil || n < 4 {
+		return nil
+	}
+	var best *Span
+	votes := 0
+	for _, x := range cands {
+		if x.StartMs > openingStartMs || x.EndMs > intro.StartMs || x.Length() < minIntroMs {
+			continue
+		}
+		var agree []Span
+		for _, y := range cands {
+			if sameStretch(x, y) {
+				agree = append(agree, y)
+			}
+		}
+		if len(agree) > votes {
+			s := spanOf(agree)
+			best, votes = &s, len(agree)
+		}
+	}
+	if best == nil || 2*votes < n-1 {
+		return nil
+	}
+	if recap != nil && best.StartMs < recap.EndMs && recap.StartMs < best.EndMs {
+		return nil
+	}
+	start := best.StartMs
+	if start < 5_000 {
+		start = 0 // a logo or black before it
+	}
+	return &Segment{Kind: Intro, StartMs: start, EndMs: best.EndMs, Signal: FromChromaprint}
 }
 
 // bestCluster picks the stretch most candidates agree on and returns the
