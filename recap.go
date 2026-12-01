@@ -1,16 +1,13 @@
 package reelmark
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"image"
 	"math/bits"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 )
 
 // Recaps by picture. A recap is made of clips of earlier episodes: its
@@ -152,26 +149,12 @@ func (r Reader) ReadStart(ctx context.Context, path string, lengthMs int64) ([]P
 			}
 		}
 	}
-	t := r.Tools
-	threads := t.Threads
-	if threads <= 0 {
-		threads = 2
-	}
 	// Pictures the size of seek-bar thumbnails, hashed like them (see
-	// HashPicture). Small pictures sampled 4 times a second need neither
-	// the deblocking filter nor the frames no other frame refers to:
-	// skipping both more than halves the decoding.
-	cmd := exec.CommandContext(ctx, t.ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error",
-		"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-skip_frame", "noref", "-t", ms(lengthMs), "-i", path,
-		"-an", "-sn", "-dn", "-map", "0:v:0",
-		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", recapFPS, startW, startH),
-		"-f", "rawvideo", "-")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("ffmpeg %s: %w", path, err)
+	// HashPicture).
+	raw, err := r.Tools.pictures(ctx, path, 0, lengthMs, recapFPS, startW, startH)
+	if err != nil {
+		return nil, err
 	}
-	raw := out.Bytes()
 	size := startW * startH
 	pics := make([]Picture, 0, len(raw)/size)
 	for i := 0; (i+1)*size <= len(raw); i++ {

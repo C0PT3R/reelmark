@@ -1,15 +1,12 @@
 package reelmark
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 )
 
 // Refining a credits start. Credits found by any signal start a few
@@ -57,22 +54,11 @@ func (r Reader) ReadFrames(ctx context.Context, path string, startMs, lengthMs i
 			}
 		}
 	}
-	t := r.Tools
-	threads := t.Threads
-	if threads <= 0 {
-		threads = 2
-	}
 	const w, h = 160, 90
-	cmd := exec.CommandContext(ctx, t.ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error",
-		"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-skip_frame", "noref", "-ss", ms(startMs), "-t", ms(lengthMs), "-i", path,
-		"-an", "-sn", "-dn", "-map", "0:v:0",
-		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", refineFPS, w, h), "-f", "rawvideo", "-")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("ffmpeg %s: %w", path, err)
+	raw, err := r.Tools.pictures(ctx, path, startMs, lengthMs, refineFPS, w, h)
+	if err != nil {
+		return nil, err
 	}
-	raw := out.Bytes()
 	var frames []Frame
 	for i := 0; (i+1)*w*h <= len(raw); i++ {
 		px := raw[i*w*h : (i+1)*w*h]

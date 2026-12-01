@@ -67,6 +67,11 @@ reelmark -film -cache ~/.cache/reelmark film.mkv    # films, one by one
 It needs `ffmpeg` and `ffprobe` with Chromaprint (`ffmpeg -muxers | grep
 chromaprint`).
 
+The small pictures reelmark decodes (an episode's start, the credits'
+start) can be decoded on an NVIDIA GPU (`Tools{GPU: "cuda"}`): four to
+eight times faster, and the processor stays free. If the GPU fails, the
+processor decodes.
+
 As a package:
 
 ```go

@@ -283,6 +283,7 @@ func main() {
 	cache := flag.String("cache", "", "cache folder")
 	out := flag.String("out", "", "disagreement list to write (TSV)")
 	only := flag.String("signals", "", "signals to use, comma-separated (all if empty)")
+	gpu := flag.String("gpu", "", `decode small pictures on this GPU ("cuda")`)
 	previews := flag.String("previews", "", "folder of seek-bar-like picture hashes (made when missing); enables recaps by picture")
 	var otherFlags others
 	flag.Var(&otherFlags, "other", "another detector's results, name=file.tsv (repeatable)")
@@ -317,7 +318,7 @@ func main() {
 	}
 
 	a := reelmark.Analyser{
-		Reader: reelmark.Reader{CacheDir: *cache},
+		Reader: reelmark.Reader{CacheDir: *cache, Tools: reelmark.Tools{GPU: *gpu}},
 		Progress: func(p string, err error) {
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "read error:", err)
