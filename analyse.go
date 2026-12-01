@@ -405,7 +405,12 @@ func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []i
 	if len(earlier) == 0 {
 		return nil
 	}
-	start, err := a.Reader.ReadStart(ctx, m.Path)
+	// A recap ends before the titles: the start is read up to them.
+	length := int64(recapReadMs)
+	if intro != nil {
+		length = min(length, intro.StartMs+5_000)
+	}
+	start, err := a.Reader.ReadStart(ctx, m.Path, length)
 	if err != nil {
 		return nil
 	}
@@ -413,7 +418,7 @@ func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []i
 	// its start (a prologue, a narration, logos): that is no recap.
 	var starts [][]Picture
 	for j := len(before) - 1; j >= 0 && len(starts) < recapEarlier; j-- {
-		if p, err := a.Reader.ReadStart(ctx, results[before[j]].Path); err == nil {
+		if p, err := a.Reader.ReadStart(ctx, results[before[j]].Path, length); err == nil {
 			starts = append(starts, p)
 		}
 	}

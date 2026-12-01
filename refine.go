@@ -49,7 +49,7 @@ func (r Reader) ReadFrames(ctx context.Context, path string, startMs, lengthMs i
 	}
 	var cached string
 	if r.CacheDir != "" {
-		cached = filepath.Join(r.CacheDir, cacheVersion, fmt.Sprintf("%s.g%d-%d.json", fp, startMs, lengthMs))
+		cached = filepath.Join(r.CacheDir, cacheVersion, fmt.Sprintf("%s.g3-%d-%d.json", fp, startMs, lengthMs))
 		if b, err := os.ReadFile(cached); err == nil {
 			var f []Frame
 			if json.Unmarshal(b, &f) == nil {
@@ -64,7 +64,7 @@ func (r Reader) ReadFrames(ctx context.Context, path string, startMs, lengthMs i
 	}
 	const w, h = 160, 90
 	cmd := exec.CommandContext(ctx, t.ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error",
-		"-threads", strconv.Itoa(threads), "-ss", ms(startMs), "-t", ms(lengthMs), "-i", path,
+		"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-skip_frame", "noref", "-ss", ms(startMs), "-t", ms(lengthMs), "-i", path,
 		"-an", "-sn", "-dn", "-map", "0:v:0",
 		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", refineFPS, w, h), "-f", "rawvideo", "-")
 	var out bytes.Buffer

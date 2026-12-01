@@ -99,6 +99,8 @@ const (
 	// startW x startH: the size the start is decoded at, about a seek-bar
 	// thumbnail's.
 	startW, startH = 320, 180
+	// startStepMs: start reads are rounded up to this.
+	startStepMs = 30_000
 	// recapBits: two pictures are the same frame when their hashes differ
 	// by at most this many bits.
 	recapBits = 5
@@ -131,16 +133,18 @@ func plainHash(h uint64) bool {
 	return n < 8 || n > 56
 }
 
-// ReadStart hashes the first recapReadMs of a file's video at recapFPS,
-// through the cache.
-func (r Reader) ReadStart(ctx context.Context, path string) ([]Picture, error) {
+// ReadStart hashes the first lengthMs of a file's video at recapFPS (at
+// most recapReadMs; rounded up to startStepMs, so that episodes with
+// titles at about the same time share their reads), through the cache.
+func (r Reader) ReadStart(ctx context.Context, path string, lengthMs int64) ([]Picture, error) {
+	lengthMs = min(max((lengthMs+startStepMs-1)/startStepMs*startStepMs, startStepMs), recapReadMs)
 	fp, err := FileFingerprint(path)
 	if err != nil {
 		return nil, err
 	}
 	var cached string
 	if r.CacheDir != "" {
-		cached = filepath.Join(r.CacheDir, cacheVersion, fp+".start3.json")
+		cached = filepath.Join(r.CacheDir, cacheVersion, fmt.Sprintf("%s.start4-%d.json", fp, lengthMs))
 		if b, err := os.ReadFile(cached); err == nil {
 			var p []Picture
 			if json.Unmarshal(b, &p) == nil {
@@ -154,10 +158,11 @@ func (r Reader) ReadStart(ctx context.Context, path string) ([]Picture, error) {
 		threads = 2
 	}
 	// Pictures the size of seek-bar thumbnails, hashed like them (see
-	// HashPicture). Small pictures don't need the deblocking filter:
-	// skipping it saves about 40% of the decoding.
+	// HashPicture). Small pictures sampled 4 times a second need neither
+	// the deblocking filter nor the frames no other frame refers to:
+	// skipping both more than halves the decoding.
 	cmd := exec.CommandContext(ctx, t.ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error",
-		"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-t", ms(recapReadMs), "-i", path,
+		"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-skip_frame", "noref", "-t", ms(lengthMs), "-i", path,
 		"-an", "-sn", "-dn", "-map", "0:v:0",
 		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", recapFPS, startW, startH),
 		"-f", "rawvideo", "-")
