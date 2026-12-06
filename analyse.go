@@ -118,9 +118,8 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 				}
 			}
 		}
-		if intro == nil && introVotes[k] != nil {
-			v := introVotes[k]
-			intro = &Segment{Kind: Intro, StartMs: v.StartMs, EndMs: v.EndMs, Signal: FromChromaprint}
+		if intro == nil {
+			intro = sharedIntro(introVotes[k])
 		}
 		if outro == nil && outroVotes[k] != nil {
 			v := outroVotes[k]
@@ -227,6 +226,24 @@ func (a Analyser) vote(ws []*Window, minMs, maxMs int64) ([]*Span, [][]Span) {
 		out[i] = bestCluster(c, need)
 	}
 	return out, cands
+}
+
+// A short stretch shared at the very start of episodes is a sting or a
+// logo every episode opens with, not an intro: shorter than stingMaxMs
+// and starting within stingStartMs. Episodes without titles had it taken
+// as theirs.
+const (
+	stingMaxMs   = 20_000
+	stingStartMs = 2_000
+)
+
+// sharedIntro is the intro an episode's shared stretch (its vote, see
+// vote) gives, or nil: none, or a sting at its very start.
+func sharedIntro(v *Span) *Segment {
+	if v == nil || v.StartMs < stingStartMs && v.Length() < stingMaxMs {
+		return nil
+	}
+	return &Segment{Kind: Intro, StartMs: v.StartMs, EndMs: v.EndMs, Signal: FromChromaprint}
 }
 
 // Openings every episode repeats before its titles (a narrated prologue,

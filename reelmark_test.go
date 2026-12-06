@@ -427,3 +427,25 @@ func TestUnnamedCredits(t *testing.T) {
 		}
 	}
 }
+
+// A short stretch shared at the very start is a sting, not an intro (an
+// episode without titles had its first 10 s marked); a long one there, or
+// a short one later, is an intro.
+func TestSharedIntro(t *testing.T) {
+	for _, c := range []struct {
+		v    *Span
+		want bool
+	}{
+		{nil, false},
+		{&Span{0, 10_031}, false},
+		{&Span{1_000, 15_000}, false},
+		{&Span{0, 89_000}, true},
+		{&Span{10_403, 99_815}, true},
+		{&Span{30_000, 42_000}, true},
+	} {
+		s := sharedIntro(c.v)
+		if (s != nil) != c.want || s != nil && (s.StartMs != c.v.StartMs || s.EndMs != c.v.EndMs || s.Signal != FromChromaprint) {
+			t.Errorf("%v: %+v", c.v, s)
+		}
+	}
+}
