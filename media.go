@@ -15,7 +15,7 @@ import (
 )
 
 // Media is everything reelmark reads of one file: its header and a window
-// at each end. It is what the cache keeps.
+// at each end (the head's audio only). It is what the cache keeps.
 type Media struct {
 	Path        string  `json:"-"`
 	Fingerprint string  `json:"fingerprint"`
@@ -128,7 +128,12 @@ func (r Reader) read(ctx context.Context, path, fp string, w Windows) (*Media, e
 	}
 	capped := func(n int64) int64 { return min(n, int64(float64(p.DurationMs)*share)) }
 	if n := capped(w.HeadMs); n > 0 {
-		if m.Head, err = r.Tools.ReadWindow(ctx, path, p, 0, n); err != nil {
+		// The head's audio only: its video's dark frames serve nothing
+		// (dark credits are looked for in the tail), and decoding key
+		// frames was most of a head's cost.
+		audio := p
+		audio.HasVideo = false
+		if m.Head, err = r.Tools.ReadWindow(ctx, path, audio, 0, n); err != nil {
 			return nil, err
 		}
 	}

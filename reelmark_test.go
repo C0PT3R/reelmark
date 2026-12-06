@@ -1,9 +1,12 @@
 package reelmark
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"math/rand/v2"
+	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -263,5 +266,30 @@ func TestNamesBefore(t *testing.T) {
 	got := namesBefore(f, 35_000)
 	if got < 10_000 || got > 12_000 {
 		t.Errorf("namesBefore = %d, want the black at 10-12 s", got)
+	}
+}
+
+// The head window is read for its audio only; the tail keeps its key
+// frames, for dark credits. Skipped without ffmpeg.
+func TestReadHeadAudioOnly(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	path := filepath.Join(t.TempDir(), "clip.mkv")
+	make := exec.Command("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=s=320x180:r=10", "-f", "lavfi", "-i", "sine=f=440:r=44100",
+		"-t", "60", "-g", "20", "-c:v", "libx264", "-c:a", "aac", path)
+	if out, err := make.CombinedOutput(); err != nil {
+		t.Fatalf("making a clip: %v: %s", err, out)
+	}
+	m, err := Reader{}.Read(context.Background(), path, Windows{HeadMs: 20_000, TailMs: 20_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Head.Prints) == 0 || len(m.Head.Frames) != 0 {
+		t.Errorf("head: %d prints, %d frames", len(m.Head.Prints), len(m.Head.Frames))
+	}
+	if len(m.Tail.Prints) == 0 || len(m.Tail.Frames) == 0 {
+		t.Errorf("tail: %d prints, %d frames", len(m.Tail.Prints), len(m.Tail.Frames))
 	}
 }
