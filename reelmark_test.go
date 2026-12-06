@@ -295,15 +295,42 @@ func TestRead(t *testing.T) {
 	if len(m.Head.Prints) == 0 || len(m.Head.Frames) != 0 {
 		t.Errorf("head: %d prints, %d frames", len(m.Head.Prints), len(m.Head.Frames))
 	}
-	if len(m.Tail.Prints) == 0 || len(m.Tail.Frames) == 0 {
+	if len(m.Tail.Prints) == 0 || len(m.Tail.Frames) != 0 {
 		t.Errorf("tail: %d prints, %d frames", len(m.Tail.Prints), len(m.Tail.Frames))
 	}
 
-	// Measured: a probe and both windows decoded, then the same from the
-	// cache; an episode's start and a credits look likewise.
+	// The tail's key frames, read when needed, are those the tail's one
+	// read of audio and video gave before.
 	ctx := context.Background()
-	if _, err := r.Read(ctx, path, Windows{HeadMs: 20_000, TailMs: 20_000}); err != nil {
+	if err := r.darkFrames(ctx, m); err != nil {
 		t.Fatal(err)
+	}
+	p, err := r.Tools.ReadProbe(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := r.Tools.ReadWindow(ctx, path, p, m.Tail.StartMs, m.Tail.LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(both.Frames) == 0 || !slices.Equal(m.Tail.Frames, both.Frames) {
+		t.Errorf("dark frames\n%v\nwant\n%v", m.Tail.Frames, both.Frames)
+	}
+
+	// Measured: a probe, both windows and the key frames decoded, then the
+	// same from the cache (frames already there aren't read again); an
+	// episode's start and a credits look likewise.
+	m, err = r.Read(ctx, path, Windows{HeadMs: 20_000, TailMs: 20_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.darkFrames(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(m.Tail.Frames, both.Frames) {
+		t.Errorf("cached dark frames %v", m.Tail.Frames)
 	}
 	for range 2 {
 		if _, err := r.ReadStart(ctx, path, 30_000); err != nil {
@@ -322,7 +349,8 @@ func TestRead(t *testing.T) {
 		}
 	}
 	want := []string{"probe 0+0 cached=false", "head 0+20 cached=false", "tail 40+20 cached=false",
-		"head 0+0 cached=true", "tail 0+0 cached=true",
+		"dark 40+20 cached=false",
+		"head 0+0 cached=true", "tail 0+0 cached=true", "dark 40+20 cached=true",
 		"start 0+30 cached=false", "credits 40+10 cached=false",
 		"start 0+30 cached=true", "credits 40+10 cached=true"}
 	if !slices.Equal(got, want) {

@@ -16,7 +16,8 @@ import (
 )
 
 // Media is everything reelmark reads of one file: its header and a window
-// at each end (the head's audio only). It is what the cache keeps.
+// at each end, audio only. It is what the cache keeps. The tail's key
+// frames are read apart, only when needed (see Reader.darkFrames).
 type Media struct {
 	Path        string  `json:"-"`
 	Fingerprint string  `json:"fingerprint"`
@@ -153,14 +154,55 @@ func (r Reader) read(ctx context.Context, path, fp string, w Windows) (*Media, e
 		}
 	}
 	if n := capped(w.TailMs); n > 0 {
+		// The tail's audio only too: its key frames are read when no
+		// chapter nor shared music found the credits (see darkFrames).
+		audio := p
+		audio.HasVideo = false
 		began := time.Now()
-		m.Tail, err = r.Tools.ReadWindow(ctx, path, p, p.DurationMs-n, n)
+		m.Tail, err = r.Tools.ReadWindow(ctx, path, audio, p.DurationMs-n, n)
 		r.measure(Measure{Step: StepTail, Path: path, StartMs: p.DurationMs - n, LengthMs: n, Took: time.Since(began), Err: err})
 		if err != nil {
 			return nil, err
 		}
 	}
 	return m, nil
+}
+
+// darkFrames fills the tail's key frames, with how dark each is, for dark
+// credits: read only when no chapter nor shared music found the credits,
+// since decoding them was most of a tail's cost. It goes through the cache
+// when the reader has one. A tail that has them (cached before they were
+// read apart) or a file without video is left as it is.
+func (r Reader) darkFrames(ctx context.Context, m *Media) error {
+	t := m.Tail
+	if t == nil || len(t.Frames) > 0 || !m.Probe.HasVideo {
+		return nil
+	}
+	var cached string
+	if r.CacheDir != "" {
+		cached = filepath.Join(r.CacheDir, cacheVersion, fmt.Sprintf("%s.dark-%d-%d.json", m.Fingerprint, t.StartMs, t.LengthMs))
+		if b, err := os.ReadFile(cached); err == nil {
+			var f []Frame
+			if json.Unmarshal(b, &f) == nil {
+				r.measure(Measure{Step: StepDark, Path: m.Path, StartMs: t.StartMs, LengthMs: t.LengthMs, Cached: true})
+				t.Frames = f
+				return nil
+			}
+		}
+	}
+	video := m.Probe
+	video.HasAudio = false
+	began := time.Now()
+	w, err := r.Tools.ReadWindow(ctx, m.Path, video, t.StartMs, t.LengthMs)
+	r.measure(Measure{Step: StepDark, Path: m.Path, StartMs: t.StartMs, LengthMs: t.LengthMs, Took: time.Since(began), Err: err})
+	if err != nil {
+		return err
+	}
+	t.Frames = w.Frames
+	if cached != "" {
+		return writeJSON(cached, w.Frames)
+	}
+	return nil
 }
 
 // writeJSON writes v to path through a temporary file, so a crash never

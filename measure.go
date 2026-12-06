@@ -9,7 +9,8 @@ type Step string
 const (
 	StepProbe   Step = "probe"   // ffprobe of a file
 	StepHead    Step = "head"    // the head window: audio fingerprints and silences
-	StepTail    Step = "tail"    // the tail window: audio, and key frames' darkness
+	StepTail    Step = "tail"    // the tail window: audio fingerprints and silences
+	StepDark    Step = "dark"    // the tail window's key frames, how dark each is
 	StepStart   Step = "start"   // an episode's start, as pictures, for recaps
 	StepCredits Step = "credits" // the frames around a credits start, to refine it
 	StepMatch   Step = "match"   // comparing a season's fingerprints (no file)
