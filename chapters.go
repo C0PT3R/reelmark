@@ -1,6 +1,9 @@
 package reelmark
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Chapter is one chapter of a file, as its header names it.
 type Chapter struct {
@@ -150,4 +153,33 @@ func chapterSegments(chapters []Chapter, durationMs int64) []Segment {
 		}
 	}
 	return segments(recap, intro, outro)
+}
+
+// An episode's last chapter left unnamed (no title, a timecode, a bare
+// number, "Chapter 4") that is short and runs to the end is its credits:
+// releases that cut chapters without naming them put one on the credits
+// card. Films are left out: their credits are longer, and a short last
+// chapter there is more likely a scene after them.
+var unnamedTitle = regexp.MustCompile(`^(?i)((chapter|chapitre|kapitel|cap[ií]tulo|capitolo|ch\.?)\s*)?[0-9][0-9:.,\s]*$`)
+
+const (
+	maxUnnamedCreditsMs = 2 * 60_000
+	// unnamedEndMs: the last chapter ends this close to the file's end.
+	unnamedEndMs = 2_000
+)
+
+// unnamedCredits is an episode's unnamed last chapter as credits (see
+// unnamedTitle), or nil.
+func unnamedCredits(chapters []Chapter, durationMs int64) *Segment {
+	if len(chapters) < 2 {
+		return nil
+	}
+	c := chapters[len(chapters)-1]
+	t := strings.TrimSpace(c.Title)
+	n := c.EndMs - c.StartMs
+	if t != "" && !unnamedTitle.MatchString(t) || c.StartMs <= durationMs/2 || durationMs-c.EndMs > unnamedEndMs ||
+		n < minOutroMs || n > maxUnnamedCreditsMs {
+		return nil
+	}
+	return &Segment{Kind: Outro, StartMs: c.StartMs, EndMs: durationMs, Signal: FromChapter}
 }

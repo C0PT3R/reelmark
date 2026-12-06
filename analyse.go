@@ -135,6 +135,9 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 				outro = &Segment{Kind: Outro, StartMs: v.StartMs, EndMs: end, Signal: FromChromaprint}
 			}
 		}
+		if outro == nil && a.use(FromChapter) {
+			outro = unnamedCredits(m.Probe.Chapters, m.Probe.DurationMs)
+		}
 		if outro == nil && a.use(FromDark) && a.darkFrames(ctx, m) == nil {
 			outro = darkCredits(m.Tail, m.Probe.DurationMs)
 		}

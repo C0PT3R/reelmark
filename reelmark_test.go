@@ -400,3 +400,30 @@ func TestDarkFromCaller(t *testing.T) {
 		t.Error("no frames of the caller's: the reader should have decoded (and failed)")
 	}
 }
+
+// An episode's unnamed last chapter, short and running to the end, is its
+// credits: titled by a timecode, a number or "Chapter N", or not at all.
+// Named, long, short, early or not at the end, it is not.
+func TestUnnamedCredits(t *testing.T) {
+	const d = 1_409_000
+	episode := func(last string, start, end int64) []Chapter {
+		return []Chapter{{0, 58_000, "00:00:00.000"}, {58_000, start, "00:00:58.058"}, {start, end, last}}
+	}
+	for _, title := range []string{"00:23:12.391", "", "Chapter 04", "chapitre 3", "4"} {
+		s := unnamedCredits(episode(title, 1_392_000, d), d)
+		if s == nil || s.Kind != Outro || s.StartMs != 1_392_000 || s.EndMs != d {
+			t.Errorf("%q: %+v", title, s)
+		}
+	}
+	for name, ch := range map[string][]Chapter{
+		"named":          episode("The Fight", 1_392_000, d),
+		"too short":      episode("Chapter 04", 1_404_000, d),
+		"too long":       episode("Chapter 04", 1_200_000, d),
+		"not at the end": episode("Chapter 04", 1_380_000, d-10_000),
+		"one chapter":    {{0, d, ""}},
+	} {
+		if s := unnamedCredits(ch, d); s != nil {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
+}
