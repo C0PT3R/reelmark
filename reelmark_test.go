@@ -371,3 +371,32 @@ func TestRead(t *testing.T) {
 		t.Errorf("measured\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// The caller's key frames serve the tail when it has them (nothing is
+// decoded); without, the reader decodes them.
+func TestDarkFromCaller(t *testing.T) {
+	var steps []Measure
+	a := Analyser{
+		Reader: Reader{Tools: Tools{FFmpeg: "/nonexistent"}, Measure: func(m Measure) { steps = append(steps, m) }},
+		Dark: func(path string) []Frame {
+			if path == "none" {
+				return nil
+			}
+			return []Frame{{AtMs: 10_000, Dark: 1}, {AtMs: 50_000, Dark: 2}, {AtMs: 60_000, Dark: 3}}
+		},
+	}
+	m := &Media{Path: "a", Probe: Probe{DurationMs: 60_000, HasVideo: true}, Tail: &Window{StartMs: 40_000, LengthMs: 20_000}}
+	if err := a.darkFrames(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if want := []Frame{{AtMs: 50_000, Dark: 2}, {AtMs: 60_000, Dark: 3}}; !slices.Equal(m.Tail.Frames, want) {
+		t.Errorf("frames %v", m.Tail.Frames)
+	}
+	if len(steps) != 1 || steps[0].Step != StepDark || !steps[0].Cached {
+		t.Errorf("measured %+v", steps)
+	}
+	m = &Media{Path: "none", Probe: Probe{DurationMs: 60_000, HasVideo: true}, Tail: &Window{StartMs: 40_000, LengthMs: 20_000}}
+	if err := a.darkFrames(context.Background(), m); err == nil {
+		t.Error("no frames of the caller's: the reader should have decoded (and failed)")
+	}
+}

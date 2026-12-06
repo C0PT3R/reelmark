@@ -33,9 +33,11 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
 3. **Dark frames at the end**, for credits: the key frames of the last
    minutes are decoded small and grey, and a run of mostly black ones (at
    least 20 s, reaching the end) is taken as credits on black. They are
-   decoded only when chapters and shared music found no credits. Silences
-   are measured too. Films, which have no other episodes, rely on chapters
-   and dark frames.
+   decoded only when chapters and shared music found no credits, and not at
+   all when the caller measured them already (`KeyFrameFilter`, given back
+   through `Analyser.Dark`; a media server making seek-bar previews decodes
+   the key frames anyway). Silences are measured too. Films, which have no
+   other episodes, rely on chapters and dark frames.
 4. **Recaps by picture**, when the caller has pictures of the season's
    episodes (a media server's seek-bar previews, one every few seconds):
    the first three minutes of an episode are decoded at 4 pictures a

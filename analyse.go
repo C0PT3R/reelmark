@@ -24,6 +24,11 @@ type Analyser struct {
 	// order; nil when it has none. Recaps are found by picture only with
 	// them.
 	Pictures func(path string) []Picture
+	// Dark, when set, gives the darkness of a file's key frames the caller
+	// already has (measured as reelmark measures them, see KeyFrameFilter),
+	// over the whole file, in time order; nil when it has none. The tail's
+	// key frames are decoded only without them.
+	Dark func(path string) []Frame
 }
 
 // recapEarlier is how many episodes before one a recap is looked for in.
@@ -125,7 +130,7 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 				outro = &Segment{Kind: Outro, StartMs: v.StartMs, EndMs: end, Signal: FromChromaprint}
 			}
 		}
-		if outro == nil && a.use(FromDark) && a.Reader.darkFrames(ctx, m) == nil {
+		if outro == nil && a.use(FromDark) && a.darkFrames(ctx, m) == nil {
 			outro = darkCredits(m.Tail, m.Probe.DurationMs)
 		}
 		if recap == nil && a.Pictures != nil && a.use(FromPictures) {
@@ -161,7 +166,7 @@ func (a Analyser) AnalyseFilm(ctx context.Context, path string) Result {
 			}
 		}
 	}
-	if outro == nil && a.use(FromDark) && a.Reader.darkFrames(ctx, m) == nil {
+	if outro == nil && a.use(FromDark) && a.darkFrames(ctx, m) == nil {
 		outro = darkCredits(m.Tail, m.Probe.DurationMs)
 	}
 	a.refineOutro(ctx, m.Path, outro)

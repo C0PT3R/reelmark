@@ -205,6 +205,27 @@ func (r Reader) darkFrames(ctx context.Context, m *Media) error {
 	return nil
 }
 
+// darkFrames fills the tail's key frames from the caller's (Analyser.Dark)
+// when it has them, else from the reader (Reader.darkFrames).
+func (a Analyser) darkFrames(ctx context.Context, m *Media) error {
+	t := m.Tail
+	if t == nil || len(t.Frames) > 0 || a.Dark == nil {
+		return a.Reader.darkFrames(ctx, m)
+	}
+	all := a.Dark(m.Path)
+	if len(all) == 0 {
+		return a.Reader.darkFrames(ctx, m)
+	}
+	t.Frames = []Frame{}
+	for _, f := range all {
+		if f.AtMs >= t.StartMs && f.AtMs <= t.StartMs+t.LengthMs {
+			t.Frames = append(t.Frames, f)
+		}
+	}
+	a.Reader.measure(Measure{Step: StepDark, Path: m.Path, StartMs: t.StartMs, LengthMs: t.LengthMs, Cached: true})
+	return nil
+}
+
 // writeJSON writes v to path through a temporary file, so a crash never
 // leaves half an entry.
 func writeJSON(path string, v any) error {

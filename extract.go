@@ -77,6 +77,13 @@ func or(s, fallback string) string {
 	return s
 }
 
+// KeyFrameFilter is the ffmpeg filter chain that measures how dark each
+// key frame is (decoded with -skip_frame nokey): a caller that decodes a
+// file's key frames anyway (for seek-bar previews) can measure them with
+// it, and give them to Analyser.Dark. blackframe sets each frame's
+// lavfi.blackframe.pblack, the share of its pixels darker than 32.
+const KeyFrameFilter = "scale=160:-2,format=gray,blackframe=amount=0:threshold=32"
+
 // Probe is what a file's header says: its length and chapters.
 type Probe struct {
 	DurationMs int64     `json:"durationMs"`
@@ -192,7 +199,7 @@ func (t Tools) ReadWindow(ctx context.Context, path string, p Probe, startMs, le
 			"[s]silencedetect=n=-50dB:d=0.4[so]")
 	}
 	if p.HasVideo {
-		graph = append(graph, "[0:v:0]scale=160:-2,format=gray,blackframe=amount=0:threshold=32[vo]")
+		graph = append(graph, "[0:v:0]"+KeyFrameFilter+"[vo]")
 	}
 	if len(graph) == 0 {
 		return &Window{StartMs: startMs, LengthMs: lengthMs}, nil
