@@ -340,6 +340,19 @@ func TestRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A credits look that moved decodes only the block it lacks, and
+	// gives what one read of the whole stretch gives.
+	moved, err := r.ReadFrames(ctx, path, 20_000, 40_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	once, err := Reader{}.ReadFrames(ctx, path, 20_000, 40_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(once) != 160 || !slices.Equal(moved, once) || moved[0].AtMs != 20_000 {
+		t.Errorf("moved credits look: %d frames, %d in one read", len(moved), len(once))
+	}
 	var got []string
 	for _, s := range steps {
 		// In whole seconds: the clip's audio runs a few milliseconds over.
@@ -351,8 +364,9 @@ func TestRead(t *testing.T) {
 	want := []string{"probe 0+0 cached=false", "head 0+20 cached=false", "tail 40+20 cached=false",
 		"dark 40+20 cached=false",
 		"head 0+0 cached=true", "tail 0+0 cached=true", "dark 40+20 cached=true",
-		"start 0+30 cached=false", "credits 40+10 cached=false",
-		"start 0+30 cached=true", "credits 40+10 cached=true"}
+		"start 0+30 cached=false", "credits 30+30 cached=false",
+		"start 0+30 cached=true", "credits 40+10 cached=true",
+		"credits 0+30 cached=false"}
 	if !slices.Equal(got, want) {
 		t.Errorf("measured\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

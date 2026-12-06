@@ -47,13 +47,17 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
    a generic picture that matches moments far apart counts for nothing.
    Recap chapters (`Previously On`…) win over pictures.
 5. **The credits' start, refined.** Whatever found the credits, their start
-   is checked on the frames around it (23 s decoded at 4 frames a second):
+   is checked on the frames around it (from 90 s before to 8 s after,
+   decoded at 4 frames a second):
    it moves back to the black after the story's last shot, through any names
    on black, and lands in the middle of that black. Credits found by shared
    music that end less than 40 s from the end run to it (studio logos).
 
 What is read of a file is cached by its **fingerprint** (its size and a
 hash of three 256 KiB pieces), so a second run reads only those pieces.
+Pictures (an episode's start, the frames around a credits start) are
+decoded and cached in 30 s blocks, so a stretch that moved between runs
+decodes only the blocks it didn't have.
 Files are read one at a time, audio decoded at 11 kHz mono and video at
 key frames only, to keep the load low.
 

@@ -2,13 +2,8 @@ package reelmark
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"image"
 	"math/bits"
-	"os"
-	"path/filepath"
-	"time"
 )
 
 // Recaps by picture. A recap is made of clips of earlier episodes: its
@@ -97,8 +92,6 @@ const (
 	// startW x startH: the size the start is decoded at, about a seek-bar
 	// thumbnail's.
 	startW, startH = 320, 180
-	// startStepMs: start reads are rounded up to this.
-	startStepMs = 30_000
 	// recapBits: two pictures are the same frame when their hashes differ
 	// by at most this many bits.
 	recapBits = 5
@@ -132,58 +125,40 @@ func plainHash(h uint64) bool {
 }
 
 // ReadStart hashes the first lengthMs of a file's video at recapFPS (at
-// most recapReadMs; rounded up to startStepMs, so that episodes with
-// titles at about the same time share their reads), through the cache.
+// most recapReadMs; rounded up to whole blocks, which it reads, through
+// the cache).
 func (r Reader) ReadStart(ctx context.Context, path string, lengthMs int64) ([]Picture, error) {
-	lengthMs = min(max((lengthMs+startStepMs-1)/startStepMs*startStepMs, startStepMs), recapReadMs)
-	fp, err := FileFingerprint(path)
-	if err != nil {
-		return nil, err
-	}
-	var cached string
-	if r.CacheDir != "" {
-		cached = filepath.Join(r.CacheDir, cacheVersion, fmt.Sprintf("%s.start4-%d.json", fp, lengthMs))
-		if b, err := os.ReadFile(cached); err == nil {
-			var p []Picture
-			if json.Unmarshal(b, &p) == nil {
-				r.measure(Measure{Step: StepStart, Path: path, LengthMs: lengthMs, Cached: true})
-				return p, nil
-			}
-		}
-	}
-	// Pictures the size of seek-bar thumbnails, hashed like them (see
-	// HashPicture).
-	began := time.Now()
-	raw, gpu, err := r.Tools.pictures(ctx, path, 0, lengthMs, recapFPS, startW, startH)
-	r.measure(Measure{Step: StepStart, Path: path, LengthMs: lengthMs, GPU: gpu, Took: time.Since(began), Err: err})
-	if err != nil {
-		return nil, err
-	}
-	size := startW * startH
-	pics := make([]Picture, 0, len(raw)/size)
-	for i := 0; (i+1)*size <= len(raw); i++ {
-		img := &image.Gray{Pix: raw[i*size : (i+1)*size], Stride: startW, Rect: image.Rect(0, 0, startW, startH)}
-		cells := cellsOf(img)
-		black := true
-		for _, row := range cells {
-			for _, v := range row {
-				if v > blackLevel {
-					black = false
+	lengthMs = min(max((lengthMs+blockMs-1)/blockMs*blockMs, blockMs), recapReadMs)
+	return startBlocks.read(ctx, r, path, 0, lengthMs)
+}
+
+// startBlocks: pictures the size of seek-bar thumbnails, hashed like them
+// (see HashPicture).
+var startBlocks = blockRead[Picture]{
+	step: StepStart, name: "start4", fps: recapFPS, w: startW, h: startH,
+	at: func(p Picture) int64 { return p.AtMs },
+	parse: func(raw []byte, atMs int64) []Picture {
+		size := startW * startH
+		pics := make([]Picture, 0, len(raw)/size)
+		for i := 0; (i+1)*size <= len(raw); i++ {
+			img := &image.Gray{Pix: raw[i*size : (i+1)*size], Stride: startW, Rect: image.Rect(0, 0, startW, startH)}
+			cells := cellsOf(img)
+			black := true
+			for _, row := range cells {
+				for _, v := range row {
+					if v > blackLevel {
+						black = false
+					}
 				}
 			}
+			pics = append(pics, Picture{
+				AtMs:  atMs + int64(i)*1000/recapFPS,
+				Hash:  hashCells(func(r, c int) uint64 { return cells[r][c] }),
+				Black: black,
+			})
 		}
-		pics = append(pics, Picture{
-			AtMs:  int64(i) * 1000 / recapFPS,
-			Hash:  hashCells(func(r, c int) uint64 { return cells[r][c] }),
-			Black: black,
-		})
-	}
-	if cached != "" {
-		if err := writeJSON(cached, pics); err != nil {
-			return nil, err
-		}
-	}
-	return pics, nil
+		return pics
+	},
 }
 
 // seenBefore says, for each picture of an episode's start, whether it is

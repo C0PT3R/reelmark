@@ -2,12 +2,7 @@ package reelmark
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"math"
-	"os"
-	"path/filepath"
-	"time"
 )
 
 // Refining a credits start. Credits found by any signal start a few
@@ -19,6 +14,8 @@ const (
 	refineBackMs  = 90_000 // how far back names on black are followed
 	refineAfterMs = 8_000  // how far after the found start
 	refineFPS     = 4
+	// refineW x refineH: the size frames are decoded at.
+	refineW, refineH = 160, 90
 	// blackPercent: a frame this dark is black; namesPercent: a frame this
 	// dark is names on black (a night scene is darker than darkPercent but
 	// not this dark).
@@ -38,53 +35,34 @@ const (
 
 // ReadFrames decodes the video from startMs for lengthMs at refineFPS,
 // small and grey, and measures each frame: how dark it is and its mean
-// brightness (see Frame). It goes through the cache when the reader has
-// one.
+// brightness (see Frame). It reads whole blocks, through the cache.
 func (r Reader) ReadFrames(ctx context.Context, path string, startMs, lengthMs int64) ([]Frame, error) {
-	fp, err := FileFingerprint(path)
-	if err != nil {
-		return nil, err
-	}
-	var cached string
-	if r.CacheDir != "" {
-		cached = filepath.Join(r.CacheDir, cacheVersion, fmt.Sprintf("%s.g3-%d-%d.json", fp, startMs, lengthMs))
-		if b, err := os.ReadFile(cached); err == nil {
-			var f []Frame
-			if json.Unmarshal(b, &f) == nil {
-				r.measure(Measure{Step: StepCredits, Path: path, StartMs: startMs, LengthMs: lengthMs, Cached: true})
-				return f, nil
+	return creditsBlocks.read(ctx, r, path, startMs, lengthMs)
+}
+
+var creditsBlocks = blockRead[Frame]{
+	step: StepCredits, name: "g3", fps: refineFPS, w: refineW, h: refineH,
+	at: func(f Frame) int64 { return f.AtMs },
+	parse: func(raw []byte, atMs int64) []Frame {
+		const w, h = refineW, refineH
+		var frames []Frame
+		for i := 0; (i+1)*w*h <= len(raw); i++ {
+			px := raw[i*w*h : (i+1)*w*h]
+			dark, sum := 0, 0
+			for _, v := range px {
+				sum += int(v)
+				if v < 32 {
+					dark++
+				}
 			}
+			frames = append(frames, Frame{
+				AtMs: atMs + int64(i)*1000/refineFPS,
+				Dark: 100 * dark / len(px),
+				Mean: float64(sum) / float64(len(px)),
+			})
 		}
-	}
-	const w, h = 160, 90
-	began := time.Now()
-	raw, gpu, err := r.Tools.pictures(ctx, path, startMs, lengthMs, refineFPS, w, h)
-	r.measure(Measure{Step: StepCredits, Path: path, StartMs: startMs, LengthMs: lengthMs, GPU: gpu, Took: time.Since(began), Err: err})
-	if err != nil {
-		return nil, err
-	}
-	var frames []Frame
-	for i := 0; (i+1)*w*h <= len(raw); i++ {
-		px := raw[i*w*h : (i+1)*w*h]
-		dark, sum := 0, 0
-		for _, v := range px {
-			sum += int(v)
-			if v < 32 {
-				dark++
-			}
-		}
-		frames = append(frames, Frame{
-			AtMs: startMs + int64(i)*1000/refineFPS,
-			Dark: 100 * dark / len(px),
-			Mean: float64(sum) / float64(len(px)),
-		})
-	}
-	if cached != "" {
-		if err := writeJSON(cached, frames); err != nil {
-			return nil, err
-		}
-	}
-	return frames, nil
+		return frames
+	},
 }
 
 // creditsStart finds where credits found at atMs really start, from frames
