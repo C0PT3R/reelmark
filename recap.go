@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Recaps by picture. A recap is made of clips of earlier episodes: its
@@ -145,13 +146,16 @@ func (r Reader) ReadStart(ctx context.Context, path string, lengthMs int64) ([]P
 		if b, err := os.ReadFile(cached); err == nil {
 			var p []Picture
 			if json.Unmarshal(b, &p) == nil {
+				r.measure(Measure{Step: StepStart, Path: path, LengthMs: lengthMs, Cached: true})
 				return p, nil
 			}
 		}
 	}
 	// Pictures the size of seek-bar thumbnails, hashed like them (see
 	// HashPicture).
-	raw, err := r.Tools.pictures(ctx, path, 0, lengthMs, recapFPS, startW, startH)
+	began := time.Now()
+	raw, gpu, err := r.Tools.pictures(ctx, path, 0, lengthMs, recapFPS, startW, startH)
+	r.measure(Measure{Step: StepStart, Path: path, LengthMs: lengthMs, GPU: gpu, Took: time.Since(began), Err: err})
 	if err != nil {
 		return nil, err
 	}

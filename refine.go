@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Refining a credits start. Credits found by any signal start a few
@@ -50,12 +51,15 @@ func (r Reader) ReadFrames(ctx context.Context, path string, startMs, lengthMs i
 		if b, err := os.ReadFile(cached); err == nil {
 			var f []Frame
 			if json.Unmarshal(b, &f) == nil {
+				r.measure(Measure{Step: StepCredits, Path: path, StartMs: startMs, LengthMs: lengthMs, Cached: true})
 				return f, nil
 			}
 		}
 	}
 	const w, h = 160, 90
-	raw, err := r.Tools.pictures(ctx, path, startMs, lengthMs, refineFPS, w, h)
+	began := time.Now()
+	raw, gpu, err := r.Tools.pictures(ctx, path, startMs, lengthMs, refineFPS, w, h)
+	r.measure(Measure{Step: StepCredits, Path: path, StartMs: startMs, LengthMs: lengthMs, GPU: gpu, Took: time.Since(began), Err: err})
 	if err != nil {
 		return nil, err
 	}

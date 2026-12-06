@@ -2,11 +2,14 @@ package reelmark
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"math/rand/v2"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -269,9 +272,10 @@ func TestNamesBefore(t *testing.T) {
 	}
 }
 
-// The head window is read for its audio only; the tail keeps its key
-// frames, for dark credits. Skipped without ffmpeg.
-func TestReadHeadAudioOnly(t *testing.T) {
+// Reading a clip: the head window for its audio only, the tail with its
+// key frames (for dark credits), and every step measured, decoded or from
+// the cache. Skipped without ffmpeg.
+func TestRead(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("no ffmpeg")
 	}
@@ -282,7 +286,9 @@ func TestReadHeadAudioOnly(t *testing.T) {
 	if out, err := make.CombinedOutput(); err != nil {
 		t.Fatalf("making a clip: %v: %s", err, out)
 	}
-	m, err := Reader{}.Read(context.Background(), path, Windows{HeadMs: 20_000, TailMs: 20_000})
+	var steps []Measure
+	r := Reader{CacheDir: t.TempDir(), Measure: func(m Measure) { steps = append(steps, m) }}
+	m, err := r.Read(context.Background(), path, Windows{HeadMs: 20_000, TailMs: 20_000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,5 +297,35 @@ func TestReadHeadAudioOnly(t *testing.T) {
 	}
 	if len(m.Tail.Prints) == 0 || len(m.Tail.Frames) == 0 {
 		t.Errorf("tail: %d prints, %d frames", len(m.Tail.Prints), len(m.Tail.Frames))
+	}
+
+	// Measured: a probe and both windows decoded, then the same from the
+	// cache; an episode's start and a credits look likewise.
+	ctx := context.Background()
+	if _, err := r.Read(ctx, path, Windows{HeadMs: 20_000, TailMs: 20_000}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := r.ReadStart(ctx, path, 30_000); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.ReadFrames(ctx, path, 40_000, 10_000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for _, s := range steps {
+		// In whole seconds: the clip's audio runs a few milliseconds over.
+		got = append(got, fmt.Sprintf("%s %d+%d cached=%v", s.Step, s.StartMs/1000, s.LengthMs/1000, s.Cached))
+		if s.Err != nil || !s.Cached && s.Step != StepProbe && s.Took <= 0 || s.Path != path {
+			t.Errorf("%+v", s)
+		}
+	}
+	want := []string{"probe 0+0 cached=false", "head 0+20 cached=false", "tail 40+20 cached=false",
+		"head 0+0 cached=true", "tail 0+0 cached=true",
+		"start 0+30 cached=false", "credits 40+10 cached=false",
+		"start 0+30 cached=true", "credits 40+10 cached=true"}
+	if !slices.Equal(got, want) {
+		t.Errorf("measured\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

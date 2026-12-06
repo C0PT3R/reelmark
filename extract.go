@@ -30,8 +30,8 @@ type Tools struct {
 
 // pictures reads the video of path from startMs (when above 0) for
 // lengthMs as raw grey pictures of w x h, fps a second: on the GPU when
-// set, else (or if it fails) on the processor.
-func (t Tools) pictures(ctx context.Context, path string, startMs, lengthMs int64, fps, w, h int) ([]byte, error) {
+// set, else (or if it fails) on the processor. gpu says which decoded them.
+func (t Tools) pictures(ctx context.Context, path string, startMs, lengthMs int64, fps, w, h int) (b []byte, gpu bool, err error) {
 	run := func(pre []string, vf string) ([]byte, error) {
 		args := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
 		args = append(args, pre...)
@@ -52,7 +52,7 @@ func (t Tools) pictures(ctx context.Context, path string, startMs, lengthMs int6
 		b, err := run([]string{"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"},
 			fmt.Sprintf("fps=%d,scale_cuda=%d:%d:format=nv12,hwdownload,format=nv12,format=gray", fps, w, h))
 		if err == nil && len(b) > 0 || ctx.Err() != nil {
-			return b, err
+			return b, true, err
 		}
 	}
 	threads := t.Threads
@@ -62,8 +62,9 @@ func (t Tools) pictures(ctx context.Context, path string, startMs, lengthMs int6
 	// Small pictures sampled a few times a second need neither the
 	// deblocking filter nor the frames no other frame refers to: skipping
 	// both more than halves the decoding.
-	return run([]string{"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-skip_frame", "noref"},
+	b, err = run([]string{"-threads", strconv.Itoa(threads), "-skip_loop_filter", "all", "-skip_frame", "noref"},
 		fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", fps, w, h))
+	return b, false, err
 }
 
 func (t Tools) ffmpeg() string  { return or(t.FFmpeg, "ffmpeg") }

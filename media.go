@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // Media is everything reelmark reads of one file: its header and a window
@@ -81,6 +82,9 @@ func (w Windows) key(fingerprint string) string {
 type Reader struct {
 	Tools    Tools
 	CacheDir string // "" for no cache
+	// Measure, when set, is told of every step done: each read, from the
+	// cache or decoded, and each season's matching.
+	Measure func(Measure)
 }
 
 // cacheVersion changes when what is read changes, so old entries are read
@@ -100,6 +104,12 @@ func (r Reader) Read(ctx context.Context, path string, w Windows) (*Media, error
 			m := &Media{}
 			if json.Unmarshal(b, m) == nil && m.Fingerprint == fp {
 				m.Path = path
+				if w.HeadMs > 0 {
+					r.measure(Measure{Step: StepHead, Path: path, Cached: true})
+				}
+				if w.TailMs > 0 {
+					r.measure(Measure{Step: StepTail, Path: path, Cached: true})
+				}
 				return m, nil
 			}
 		}
@@ -117,7 +127,9 @@ func (r Reader) Read(ctx context.Context, path string, w Windows) (*Media, error
 }
 
 func (r Reader) read(ctx context.Context, path, fp string, w Windows) (*Media, error) {
+	began := time.Now()
 	p, err := r.Tools.ReadProbe(ctx, path)
+	r.measure(Measure{Step: StepProbe, Path: path, Took: time.Since(began), Err: err})
 	if err != nil {
 		return nil, err
 	}
@@ -133,12 +145,18 @@ func (r Reader) read(ctx context.Context, path, fp string, w Windows) (*Media, e
 		// frames was most of a head's cost.
 		audio := p
 		audio.HasVideo = false
-		if m.Head, err = r.Tools.ReadWindow(ctx, path, audio, 0, n); err != nil {
+		began := time.Now()
+		m.Head, err = r.Tools.ReadWindow(ctx, path, audio, 0, n)
+		r.measure(Measure{Step: StepHead, Path: path, LengthMs: n, Took: time.Since(began), Err: err})
+		if err != nil {
 			return nil, err
 		}
 	}
 	if n := capped(w.TailMs); n > 0 {
-		if m.Tail, err = r.Tools.ReadWindow(ctx, path, p, p.DurationMs-n, n); err != nil {
+		began := time.Now()
+		m.Tail, err = r.Tools.ReadWindow(ctx, path, p, p.DurationMs-n, n)
+		r.measure(Measure{Step: StepTail, Path: path, StartMs: p.DurationMs - n, LengthMs: n, Took: time.Since(began), Err: err})
+		if err != nil {
 			return nil, err
 		}
 	}

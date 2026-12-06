@@ -3,6 +3,7 @@ package reelmark
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 // Analyser finds segments. The zero value works: no cache, ffmpeg from the
@@ -87,8 +88,10 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 	outroVotes := make([]*Span, len(tails))
 	headCands := make([][]Span, len(heads))
 	if a.use(FromChromaprint) {
+		began := time.Now()
 		introVotes, headCands = a.vote(heads, minIntroMs, maxIntroMs)
 		outroVotes, _ = a.vote(tails, minOutroMs, maxOutroMs)
+		a.Reader.measure(Measure{Step: StepMatch, Took: time.Since(began)})
 	}
 	for k, i := range owners {
 		m := results[i].Media
