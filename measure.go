@@ -13,6 +13,7 @@ const (
 	StepDark    Step = "dark"    // the tail window's key frames, how dark each is
 	StepStart   Step = "start"   // an episode's start, as pictures, for recaps
 	StepCredits Step = "credits" // the frames around a credits start, to refine it
+	StepRoll    Step = "roll"    // an episode's end, as pictures, for credits rolling up
 	StepMatch   Step = "match"   // comparing a season's fingerprints (no file)
 )
 
@@ -26,7 +27,7 @@ type Measure struct {
 	StartMs, LengthMs int64
 	// Cached says it came from the cache: nothing was decoded.
 	Cached bool
-	// GPU says the GPU decoded it (StepStart and StepCredits only).
+	// GPU says the GPU decoded it (StepStart, StepCredits and StepRoll only).
 	GPU  bool
 	Took time.Duration
 	Err  error

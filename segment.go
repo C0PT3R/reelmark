@@ -36,6 +36,7 @@ const (
 	FromChromaprint Signal = "chromaprint" // audio shared with other episodes
 	FromDark        Signal = "dark"        // a run of dark frames near the end
 	FromPictures    Signal = "pictures"    // pictures seen in earlier episodes
+	FromRoll        Signal = "roll"        // names rolling up the screen at the end
 	// FromRefine is not a signal of its own: it names the step that moves
 	// a credits start to the black after the story (for measuring without
 	// it).

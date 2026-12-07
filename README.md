@@ -19,26 +19,39 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
    file, logos included. A film's chapter called `Ending` is the end of
    its story, not credits.
 2. **Audio shared by the episodes of a season.** The first ten and last
-   eight minutes of each episode's audio are fingerprinted with Chromaprint
-   (ffmpeg's `chromaprint` muxer, raw frames, one every 124 ms). Every pair
-   of episodes is compared at every shift: frames match when at most 6 of
-   their 32 bits differ, and the longest stretch of matches (a few seconds
-   of mismatch allowed inside it) is what the two share. Silence and held
-   notes are left out (they match anything quiet). Each pair votes for the
-   stretch on both sides; votes within a few seconds of each other add up,
-   and the stretch most others share wins, if its length is plausible
-   (intros 10 s to 3 min, credits 10 s to 15 min). An opening most
-   episodes share before their titles, from their very start (a narrated
-   prologue, a series' spoken introduction), is a second intro.
+   eight minutes of each episode's audio are fingerprinted with
+   Chromaprint (ffmpeg's `chromaprint` muxer, raw frames, one every
+   124 ms). Every pair of episodes is compared at every shift: frames
+   match when at most 6 of their 32 bits differ, and the longest stretch
+   of matches (a few seconds of mismatch allowed inside it) is what the
+   two share. Silence and held notes are left out (they match anything
+   quiet). Each pair votes for the stretch on both sides; votes within a
+   few seconds of each other add up, and the stretch most others share
+   wins, if its length is plausible (intros 10 s to 3 min, credits 10 s to
+   15 min, ending at most 3 min before the end: music shared further back
+   is a cue the story repeats). An opening most episodes share before
+   their titles, from their very start (a narrated prologue, a series'
+   spoken introduction), is a second intro.
 3. **Dark frames at the end**, for credits: the key frames of the last
-   minutes are decoded small and grey, and a run of mostly black ones (at
-   least 20 s, reaching the end) is taken as credits on black. They are
-   decoded only when chapters and shared music found no credits, and not at
-   all when the caller measured them already (`KeyFrameFilter`, given back
-   through `Analyser.Dark`; a media server making seek-bar previews decodes
-   the key frames anyway). Silences are measured too. Films, which have no
-   other episodes, rely on chapters and dark frames.
-4. **Recaps by picture**, when the caller has pictures of the season's
+   minutes are decoded small and grey, and a run of mostly black ones
+   (at least 20 s, reaching the end) is taken as credits on black.
+   Frames of a crawl dense with names, less dark, carry the run on but
+   don't start it. They are decoded only when chapters and shared music
+   found no credits, and not at all when the caller measured them
+   already (`KeyFrameFilter`, given back through `Analyser.Dark`; a
+   media server making seek-bar previews decodes the key frames anyway).
+   Silences are measured too. Films, which have no other episodes, rely
+   on chapters and dark frames.
+4. **Names rolling up at the end**, for an episode's credits none of the
+   above found (names rolling up a light background beside a picture, over
+   music that changes from episode to episode): its last minute is decoded
+   at 4 pictures a second, 160 x 720 grey (narrow and tall: a slow roll
+   moves less than a line of a small picture), and each picture is
+   compared with the one before, in four upright strips. A strip that
+   matches the picture before moved up by 3 to 64 lines much better than
+   unmoved is rolling; a roll of at least 8 s, ending within 6 s of the
+   end, is taken as credits.
+5. **Recaps by picture**, when the caller has pictures of the season's
    episodes (a media server's seek-bar previews, one every few seconds):
    the first three minutes of an episode are decoded at 4 pictures a
    second, shrunk to 9 x 8 grey and hashed, and compared with the pictures
@@ -48,12 +61,18 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
    an opening every episode repeats (a prologue, a narration, logos), and
    a generic picture that matches moments far apart counts for nothing.
    Recap chapters (`Previously On`…) win over pictures.
-5. **The credits' start, refined.** Whatever found the credits, their start
-   is checked on the frames around it (from 90 s before to 8 s after,
-   decoded at 4 frames a second):
-   it moves back to the black after the story's last shot, through any names
-   on black, and lands in the middle of that black. Credits found by shared
-   music that end less than 40 s from the end run to it (studio logos).
+6. **The credits' start, refined.** Whatever found the credits, their
+   start is checked on the frames around it (from 90 s before to 30 s
+   after, decoded at 4 frames a second): it moves back to the black
+   after the story's last shot, through any names on black, names beside
+   a clip (up to 40 s) and a series' logo of a few seconds, and lands in
+   the middle of that black. That black is at most 10 s before where the
+   credits were found: credits that start on a picture have none, and a
+   dark moment of the story further back isn't theirs. With no black
+   near, credits music that began under the story's last scene leads to
+   the first black up to 30 s later that names on black follow. Credits
+   found by shared music that end less than 40 s from the end run to it
+   (studio logos).
 
 What is read of a file is cached by its **fingerprint** (its size and a
 hash of three 256 KiB pieces), so a second run reads only those pieces.

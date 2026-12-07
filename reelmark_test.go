@@ -107,6 +107,43 @@ func TestDarkCredits(t *testing.T) {
 	if s == nil || s.StartMs != 1_398_000 || s.EndMs != 1_500_000 {
 		t.Errorf("got %v", s)
 	}
+	// A film's crawl: key frames 10 s apart, some dim (dense names); a dim
+	// story frame before the first dark one doesn't start it.
+	w = &Window{}
+	for at := int64(6_000_000); at < 6_400_000; at += 10_000 {
+		d := 20
+		switch {
+		case at == 6_090_000:
+			d = 75
+		case at >= 6_100_000 && at%30_000 == 0:
+			d = 78
+		case at >= 6_100_000:
+			d = 95
+		}
+		w.Frames = append(w.Frames, Frame{AtMs: at, Dark: d})
+	}
+	s = darkCredits(w, 6_400_000)
+	if s == nil || s.StartMs != 6_095_000 {
+		t.Errorf("crawl: got %v", s)
+	}
+	// A night scene before the credits: dim, one frame of it dark.
+	w = &Window{}
+	for at := int64(2_600_000); at < 2_840_000; at += 4_000 {
+		d := 20
+		switch {
+		case at >= 2_792_000:
+			d = 95
+		case at == 2_716_000:
+			d = 88
+		case at >= 2_700_000:
+			d = 78
+		}
+		w.Frames = append(w.Frames, Frame{AtMs: at, Dark: d})
+	}
+	s = darkCredits(w, 2_840_000)
+	if s == nil || s.StartMs != 2_790_000 {
+		t.Errorf("after a night scene: got %v", s)
+	}
 }
 
 func TestChapterSegmentsRecap(t *testing.T) {
@@ -167,6 +204,19 @@ func TestCreditsStart(t *testing.T) {
 	// No black near: unchanged.
 	if got := creditsStart(f[:10], 16_000); got != 16_000 {
 		t.Errorf("no black: got %d", got)
+	}
+	// Credits that start on a picture, with a dark moment of the story
+	// (black 10-12 s) far before them: unchanged.
+	var g []Frame
+	for at := int64(5_000); at < 60_000; at += 250 {
+		d := 30
+		if at >= 10_000 && at < 12_000 {
+			d = 100
+		}
+		g = append(g, Frame{AtMs: at, Dark: d})
+	}
+	if got := creditsStart(g, 50_000); got != 50_000 {
+		t.Errorf("black 38 s before: got %d, want 50000", got)
 	}
 }
 
@@ -447,5 +497,188 @@ func TestSharedIntro(t *testing.T) {
 		if (s != nil) != c.want || s != nil && (s.StartMs != c.v.StartMs || s.EndMs != c.v.EndMs || s.Signal != FromChromaprint) {
 			t.Errorf("%v: %+v", c.v, s)
 		}
+	}
+}
+
+func TestRolledUp(t *testing.T) {
+	// Lines of text on a light background, in the right half; the next
+	// picture has them 6 lines higher, the left half unchanged.
+	page := func(shift int) *image.Gray {
+		img := image.NewGray(image.Rect(0, 0, rollW, rollH))
+		for y := 0; y < rollH; y++ {
+			for x := 0; x < rollW; x++ {
+				v := uint8(220)
+				if x < rollW/2 {
+					v = uint8(40 + x) // a still picture
+				} else if r := (y + shift) / 24; (y+shift)%24 < 6 && (x*x*31+r*r*17+x*r*7)%7 < 3 {
+					v = 30 // text, different on each line
+				}
+				img.Pix[y*img.Stride+x] = v
+			}
+		}
+		return img
+	}
+	if !rolledUp(page(0), page(6)) {
+		t.Error("text moved up 6 lines: not rolled up")
+	}
+	if rolledUp(page(0), page(0)) {
+		t.Error("still picture rolled up")
+	}
+	// A cut to another picture.
+	other := image.NewGray(image.Rect(0, 0, rollW, rollH))
+	for i := range other.Pix {
+		other.Pix[i] = uint8(i * 2654435761 >> 13)
+	}
+	if rolledUp(page(0), other) {
+		t.Error("cut rolled up")
+	}
+}
+
+func TestRollCredits(t *testing.T) {
+	// A 1,340 s episode: a camera tilting up for 4 s at -50 s, then names
+	// rolling from -14 s to -3 s, pictures every 250 ms, one in four still
+	// (the one at -14 s among them), and one picture moving up at -0.5 s.
+	const dur = 1_340_000
+	var rolls []Roll
+	for at := int64(dur - rollMs); at < dur; at += 250 {
+		up := at >= dur-50_000 && at < dur-46_000 ||
+			at >= dur-14_000 && at <= dur-3_000 && (at/250)%4 != 0 ||
+			at == dur-500 // a shake after it
+		rolls = append(rolls, Roll{AtMs: at, Up: up})
+	}
+	s := rollCredits(rolls, dur)
+	if s == nil || s.StartMs != dur-14_000 || s.EndMs != dur || s.Signal != FromRoll {
+		t.Errorf("got %v", s)
+	}
+	// Too short, or too far from the end: none.
+	for _, r := range []struct{ from, to int64 }{{dur - 9_000, dur - 3_000}, {dur - 30_000, dur - 15_000}} {
+		var rolls []Roll
+		for at := int64(dur - rollMs); at < dur; at += 250 {
+			rolls = append(rolls, Roll{AtMs: at, Up: at >= r.from && at <= r.to})
+		}
+		if s := rollCredits(rolls, dur); s != nil {
+			t.Errorf("roll %d..%d: got %v", r.from-dur, r.to-dur, s)
+		}
+	}
+	if s := rollCredits(nil, dur); s != nil {
+		t.Errorf("no pictures: got %v", s)
+	}
+}
+
+func TestNamesBeforeSeriesLogo(t *testing.T) {
+	type sec = struct {
+		dark  int
+		mean  float64
+		grain bool
+	}
+	var secs []sec
+	for i := 0; i < 10; i++ { // the story's last shot
+		secs = append(secs, sec{60, 40, true})
+	}
+	secs = append(secs, sec{100, 2, false}) // black 10-11 s
+	for i := 0; i < 3; i++ {                // the series' logo zooming in, 11-14 s
+		secs = append(secs, sec{85, 20 + float64(i), true})
+	}
+	secs = append(secs, sec{100, 2, false}, sec{100, 2, false}) // black 14-16 s
+	for i := 0; i < 8; i++ {                                    // names from 16 s
+		secs = append(secs, sec{96, 4 + float64(i%3), false})
+	}
+	f := frames4(secs)
+	at := namesBefore(f, 22_000)
+	if at != 10_000 {
+		t.Errorf("namesBefore = %d, want 10000 (the black before the logo)", at)
+	}
+	if got := creditsStart(f, at); got < 10_000 || got > 11_000 {
+		t.Errorf("creditsStart = %d, want in the black at 10-11 s", got)
+	}
+}
+
+func TestBlackAhead(t *testing.T) {
+	type sec = struct {
+		dark  int
+		mean  float64
+		grain bool
+	}
+	// The credits' music begins under the story's last scene, at 5 s; the
+	// story ends at 25 s, black to 27 s, names on black after.
+	var secs []sec
+	for i := 0; i < 25; i++ {
+		secs = append(secs, sec{40, 60, true})
+	}
+	secs = append(secs, sec{100, 2, false}, sec{100, 2, false})
+	for i := 0; i < 8; i++ {
+		secs = append(secs, sec{96, 4 + float64(i%3), false})
+	}
+	f := frames4(secs)
+	if got := creditsStart(f, 5_000); got < 25_500 || got > 26_500 {
+		t.Errorf("creditsStart = %d, want about 26000", got)
+	}
+	// A black inside the pictures (story again after it): unchanged.
+	for i := range f {
+		if f[i].AtMs >= 27_000 {
+			f[i].Dark, f[i].Mean = 40, 60+float64(i%2)*0.05
+		}
+	}
+	if got := creditsStart(f, 5_000); got != 5_000 {
+		t.Errorf("black inside pictures: creditsStart = %d, want 5000", got)
+	}
+}
+
+func TestNamesBeforeInset(t *testing.T) {
+	type sec = struct {
+		dark  int
+		mean  float64
+		grain bool
+	}
+	// Story to 10 s, logos on black 10-15 s, names beside a clip 15-36 s,
+	// names alone from 36 s, where the music was found.
+	build := func(insetDark int) []Frame {
+		var secs []sec
+		for i := 0; i < 10; i++ {
+			secs = append(secs, sec{20, 90, true})
+		}
+		for i := 0; i < 5; i++ {
+			secs = append(secs, sec{97, 3, false})
+		}
+		for i := 0; i < 21; i++ {
+			secs = append(secs, sec{insetDark, 30, true})
+		}
+		for i := 0; i < 8; i++ {
+			secs = append(secs, sec{95, 4 + float64(i%3), false})
+		}
+		return frames4(secs)
+	}
+	if got := namesBefore(build(65), 37_000); got != 10_000 {
+		t.Errorf("names beside a clip: namesBefore = %d, want 10000", got)
+	}
+	// Found among the names beside the clip, before the names alone.
+	if got := namesBefore(build(65), 34_000); got != 10_000 {
+		t.Errorf("found beside the clip: namesBefore = %d, want 10000", got)
+	}
+	// 21 s of story instead: not crossed.
+	if got := namesBefore(build(20), 37_000); got != 36_000 {
+		t.Errorf("story between: namesBefore = %d, want 36000", got)
+	}
+	if got := namesBefore(build(20), 34_000); got != 34_000 {
+		t.Errorf("found in the story: namesBefore = %d, want 34000", got)
+	}
+}
+
+func TestBlackEndAtSmallNames(t *testing.T) {
+	// Story to 10 s, black 10-12 s, then small names on black from 12 s:
+	// as dark as black, a little brighter.
+	var f []Frame
+	for at := int64(5_000); at < 25_000; at += 250 {
+		fr := Frame{AtMs: at, Dark: 30, Mean: 70}
+		switch {
+		case at >= 12_000:
+			fr.Dark, fr.Mean = 99, 0.7
+		case at >= 10_000:
+			fr.Dark, fr.Mean = 100, 0.37
+		}
+		f = append(f, fr)
+	}
+	if got := creditsStart(f, 16_000); got < 10_500 || got > 11_500 {
+		t.Errorf("creditsStart = %d, want about 11000 (the black's middle)", got)
 	}
 }

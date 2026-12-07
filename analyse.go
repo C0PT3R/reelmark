@@ -130,7 +130,7 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 			if runsToEnd(m.Tail, end, m.Probe.DurationMs) {
 				end = m.Probe.DurationMs
 			}
-			if v.StartMs > m.Probe.DurationMs/2 {
+			if v.StartMs > m.Probe.DurationMs/2 && m.Probe.DurationMs-end <= creditsFarMs {
 				outro = &Segment{Kind: Outro, StartMs: v.StartMs, EndMs: end, Signal: FromChromaprint}
 			}
 		}
@@ -139,6 +139,9 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 		}
 		if outro == nil && a.use(FromDark) && a.darkFrames(ctx, m) == nil {
 			outro = darkCredits(m.Tail, m.Probe.DurationMs)
+		}
+		if outro == nil && a.use(FromRoll) {
+			outro = a.roll(ctx, m)
 		}
 		if recap == nil && a.Pictures != nil && a.use(FromPictures) {
 			recap = a.pictureRecap(ctx, results, owners[:k], m, intro)
@@ -356,6 +359,12 @@ const (
 	creditsTailMs = 40_000
 )
 
+// creditsFarMs: credits found by shared music end at most this far from
+// the end of the file (an anime's sketch and next-episode preview after
+// its ending song last a minute or so); music shared further back is a cue
+// the story repeats.
+const creditsFarMs = 180_000
+
 // runsToEnd says whether credits ending at endMs run to the end of a file
 // lasting durationMs (see creditsTailMs).
 func runsToEnd(w *Window, endMs, durationMs int64) bool {
@@ -374,18 +383,27 @@ func runsToEnd(w *Window, endMs, durationMs int64) bool {
 }
 
 // Dark-credits settings: a frame is dark when this share of its pixels is
-// (credits are a few lines of text on black); credits are a run of dark
-// key frames at least this long that reaches the end of the file, give or
+// (credits are a few lines of text on black), dim when dimPercent is (a
+// crawl dense with names); credits are a run of dark key frames, dim ones
+// among them, at least this long that reaches the end of the file, give or
 // take a short logo.
 const (
 	darkPercent   = 85
+	dimPercent    = 70
 	minDarkMs     = 20_000
 	darkFromEndMs = 45_000
 	darkBrightMs  = 6_000
+	// dimGapMs: dim frames longer than this between two dark stretches are
+	// a dim scene, not a crawl's dense names (see darkCredits).
+	dimGapMs = 30_000
+	// darkBeforeMs: a dark run's start is at most this far before its
+	// first dark key frame (less than refineAfterMs).
+	darkBeforeMs = 6_000
 )
 
 // darkCredits finds credits as the last run of dark key frames in the tail
-// window. One bright frame inside the run is allowed (a logo, a still).
+// window, starting on a dark one. Dim frames inside it go on with it, and a
+// bright stretch up to darkBrightMs (a logo, a still).
 func darkCredits(w *Window, durationMs int64) *Segment {
 	if w == nil || len(w.Frames) == 0 {
 		return nil
@@ -400,11 +418,23 @@ func darkCredits(w *Window, durationMs int64) *Segment {
 		return nil
 	}
 	// Back through dark frames; a short bright stretch inside (a studio
-	// logo, a picture beside the names) is allowed.
-	start, brightFrom := end, int64(-1)
+	// logo, a picture beside the names) is allowed. Dim frames link the
+	// dark stretches on either side (latest first).
+	type stretch struct{ from, to int }
+	parts := []stretch{{end, end}}
+	brightFrom, dim := int64(-1), false
 	for i := end - 1; i >= 0; i-- {
 		if f[i].Dark >= darkPercent {
-			start, brightFrom = i, -1
+			if dim {
+				parts = append(parts, stretch{i, i})
+			}
+			parts[len(parts)-1].from = i
+			brightFrom, dim = -1, false
+			continue
+		}
+		if f[i].Dark >= dimPercent {
+			// Neither ends the run nor starts it.
+			dim = true
 			continue
 		}
 		if brightFrom < 0 {
@@ -414,14 +444,32 @@ func darkCredits(w *Window, durationMs int64) *Segment {
 			break
 		}
 	}
+	// The earliest dark stretches, too short to be credits themselves and
+	// a long dim stretch before the next, are a dark moment of a dim scene
+	// (a night scene before the credits); a crawl's dim frames come a few
+	// at a time between dark ones.
+	for len(parts) > 1 {
+		// The earliest group: stretches with short dim gaps between them.
+		k := len(parts) - 1
+		for k > 0 && f[parts[k-1].from].AtMs-f[parts[k].to].AtMs <= dimGapMs {
+			k--
+		}
+		if k == 0 || f[parts[k].to].AtMs-f[parts[len(parts)-1].from].AtMs >= minDarkMs {
+			break
+		}
+		parts = parts[:k]
+	}
+	start := parts[len(parts)-1].from
 	if f[end].AtMs-f[start].AtMs < minDarkMs {
 		return nil
 	}
 	// The run starts somewhere between the bright frame before it and its
-	// first dark one; take the middle.
+	// first dark one (a film's key frames are up to 20 s apart): take the
+	// middle, but no more than darkBeforeMs before the dark one, so that
+	// refining sees it.
 	at := f[start].AtMs
 	if start > 0 {
-		at = (f[start-1].AtMs + f[start].AtMs) / 2
+		at = max((f[start-1].AtMs+f[start].AtMs)/2, at-darkBeforeMs)
 	}
 	return &Segment{Kind: Outro, StartMs: at, EndMs: durationMs, Signal: FromDark}
 }
