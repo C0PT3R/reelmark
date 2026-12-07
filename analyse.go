@@ -9,7 +9,7 @@ import (
 // DetectionVersion changes when what reelmark finds of the same files
 // changes (a signal added, a threshold moved), so that a caller keeping
 // its marks marks the files again.
-const DetectionVersion = 1
+const DetectionVersion = 2
 
 // Analyser finds segments. The zero value works: no cache, ffmpeg from the
 // PATH, default windows and matching.
