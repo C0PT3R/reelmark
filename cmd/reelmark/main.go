@@ -1,4 +1,4 @@
-// Command reelmark prints the intros and credits of video files as JSON,
+// Command reelmark prints the intros, recaps and credits of video files as JSON,
 // one line per file.
 //
 // Usage:

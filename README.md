@@ -17,7 +17,10 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
    accents and numbering (`02. End Credits`, `OP 2`). Recap chapters
    (`Previously On`, `Was bisher geschah`…) count from the start of the
    file, logos included. A film's chapter called `Ending` is the end of
-   its story, not credits.
+   its story, not credits. An episode's last chapter left unnamed (no
+   title, a timecode, a bare number, `Chapter 4`), 10 s to 2 min long,
+   in the second half and running to the end, is its credits, when
+   neither a named chapter nor shared music found them.
 2. **Audio shared by the episodes of a season.** The first ten and last
    eight minutes of each episode's audio are fingerprinted with
    Chromaprint (ffmpeg's `chromaprint` muxer, raw frames, one every
@@ -29,7 +32,9 @@ files, series and films, and gives them as MSFP segments: a kind (`intro`,
    few seconds of each other add up, and the stretch most others share
    wins, if its length is plausible (intros 10 s to 3 min, credits 10 s to
    15 min, ending at most 3 min before the end: music shared further back
-   is a cue the story repeats). An opening most episodes share before
+   is a cue the story repeats). A short stretch shared at the very start
+   (under 20 s, starting in the first 2 s) is a sting or a logo every
+   episode opens with, not an intro. An opening most episodes share before
    their titles, from their very start (a narrated prologue, a series'
    spoken introduction), is a second intro.
 3. **Dark frames at the end**, for credits: the key frames of the last
@@ -107,6 +112,11 @@ for _, r := range a.AnalyseSeason(ctx, episodes) {
 }
 film := a.AnalyseFilm(ctx, path)
 ```
+
+`reelmark.DetectionVersion` changes when what reelmark finds of the same
+files changes (a signal added, a threshold moved): a caller that keeps
+its marks marks its files again when it differs from the one they were
+made with.
 
 `cmd/reelmark-eval` measures the results, and other detectors' results,
 against a key checked by eye on a small working sample (right within 3 s

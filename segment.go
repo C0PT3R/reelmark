@@ -1,18 +1,25 @@
-// Package reelmark finds the intros and end credits of video files.
+// Package reelmark finds the intros, recaps and end credits of video files.
 //
-// It reads three kinds of signals:
+// It reads these signals:
 //
-//   - named chapters ("Opening", "Ending", "Credits"…), when a file has them;
+//   - chapters: named ones ("Opening", "Previously On", "Credits"…), and an
+//     episode's short unnamed last chapter, taken as its credits;
 //   - Chromaprint fingerprints of the first and last minutes of the audio,
 //     compared between the episodes of a season: the stretch every episode
 //     shares is the intro (at the start) or the credits (at the end);
-//   - dark frames and silences near the end, for credits, and for films,
-//     which have no other episodes to compare with.
+//   - dark frames near the end, for credits, and for films, which have no
+//     other episodes to compare with;
+//   - names rolling up the screen at an episode's end, for credits;
+//   - pictures of an episode's start seen in earlier episodes, for recaps,
+//     when the caller has the season's seek-bar previews.
 //
-// Results are MSFP segments: a kind (intro or outro) with a start and an end
-// in milliseconds. What is read from a file is cached by the file's
-// fingerprint (its size and three pieces of it), so a second run reads
-// nothing but those pieces.
+// Whatever found the credits, their start is then moved to the black after
+// the story's last shot.
+//
+// Results are MSFP segments: a kind (intro, recap or outro) with a start
+// and an end in milliseconds. What is read from a file is cached by the
+// file's fingerprint (its size and three pieces of it), so a second run
+// reads nothing but those pieces.
 package reelmark
 
 import "fmt"
