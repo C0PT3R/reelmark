@@ -113,6 +113,17 @@ for _, r := range a.AnalyseSeason(ctx, episodes) {
 film := a.AnalyseFilm(ctx, path)
 ```
 
+`r.Err` says why a file couldn't be read, or which later step failed (the
+dark frames, the credits roll, the credits' start, a recap's pictures):
+its segments are then not a finished marking.
+
+Files are read with ffmpeg's file protocol only. A program reading files
+others can write should give each file's type, from its own sniff of the
+file (`Tools{Demuxer: ...}`, ffmpeg's demuxer name; "" refuses the file):
+otherwise ffmpeg guesses, and a "video" that is really a playlist or a
+concat list makes it read other files. `Tools{Nice: 19}` runs ffmpeg and
+ffprobe at the lowest priority.
+
 `reelmark.DetectionVersion` changes when what reelmark finds of the same
 files changes (a signal added, a threshold moved): a caller that keeps
 its marks marks its files again when it differs from the one they were

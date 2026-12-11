@@ -184,18 +184,19 @@ func blackEnd(frames []Frame, i int) int {
 func abs64(v int64) int64 { return max(v, -v) }
 
 // refineOutro moves a credits segment's start to where the credits really
-// start (see creditsStart). Errors leave it as it was.
-func (a Analyser) refineOutro(ctx context.Context, path string, s *Segment) {
+// start (see creditsStart). A failure leaves it as it was, and is said.
+func (a Analyser) refineOutro(ctx context.Context, path string, s *Segment) error {
 	if s == nil || !a.use(FromRefine) {
-		return
+		return nil
 	}
 	from := max(s.StartMs-refineBackMs, 0)
 	frames, err := a.Reader.ReadFrames(ctx, path, from, s.StartMs-from+refineAheadMs)
 	if err != nil || len(frames) == 0 {
-		return
+		return err
 	}
 	at := namesBefore(frames, s.StartMs)
 	s.StartMs = creditsStart(frames, at)
+	return nil
 }
 
 // isNames says whether frame i looks like names on black: black, or dark

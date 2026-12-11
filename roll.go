@@ -146,13 +146,13 @@ func rollCredits(rolls []Roll, durationMs int64) *Segment {
 }
 
 // roll reads an episode's end for credits rolling (see rollCredits).
-func (a Analyser) roll(ctx context.Context, m *Media) *Segment {
+func (a Analyser) roll(ctx context.Context, m *Media) (*Segment, error) {
 	if !m.Probe.HasVideo {
-		return nil
+		return nil, nil
 	}
 	rolls, err := a.Reader.ReadRoll(ctx, m.Path, m.Probe.DurationMs)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return rollCredits(rolls, m.Probe.DurationMs)
+	return rollCredits(rolls, m.Probe.DurationMs), nil
 }

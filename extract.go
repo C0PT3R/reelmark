@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -26,24 +27,69 @@ type Tools struct {
 	// times faster than the processor, and the processor is left free. If
 	// the GPU fails, the processor decodes.
 	GPU string
+	// Demuxer, when set, is the ffmpeg demuxer (-f) to read a file as:
+	// the caller's own sniff of it, so a file that is really a playlist
+	// or a concat list is never read as one; "" refuses the file. Unset,
+	// ffmpeg guesses (the command line). Files are read with the file
+	// protocol only, always.
+	Demuxer func(path string) string
+	// Nice, from 1 to 19, lowers each ffmpeg and ffprobe run's priority
+	// to that (0: as the caller's).
+	Nice int
+}
+
+// errNoDemuxer is a file Tools.Demuxer gives no demuxer for.
+var errNoDemuxer = errors.New("reelmark: not a type read")
+
+// input is ffmpeg's or ffprobe's input arguments for path: the file
+// protocol only, the demuxer the caller gives.
+func (t Tools) input(path string, ffprobe bool) ([]string, error) {
+	a := []string{"-protocol_whitelist", "file"}
+	if t.Demuxer != nil {
+		d := t.Demuxer(path)
+		if d == "" {
+			return nil, fmt.Errorf("%s: %w", path, errNoDemuxer)
+		}
+		a = append(a, "-f", d)
+	}
+	if !ffprobe {
+		a = append(a, "-i")
+	}
+	return append(a, "file:"+path), nil
+}
+
+// run runs cmd to its end, its priority lowered (Nice).
+func (t Tools) run(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if t.Nice > 0 {
+		lower(cmd.Process.Pid, min(t.Nice, 19))
+	}
+	return cmd.Wait()
 }
 
 // pictures reads the video of path from startMs (when above 0) for
 // lengthMs as raw grey pictures of w x h, fps a second: on the GPU when
 // set, else (or if it fails) on the processor. gpu says which decoded them.
 func (t Tools) pictures(ctx context.Context, path string, startMs, lengthMs int64, fps, w, h int) (b []byte, gpu bool, err error) {
+	in, err := t.input(path, false)
+	if err != nil {
+		return nil, false, err
+	}
 	run := func(pre []string, vf string) ([]byte, error) {
 		args := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
 		args = append(args, pre...)
 		if startMs > 0 {
 			args = append(args, "-ss", ms(startMs))
 		}
-		args = append(args, "-t", ms(lengthMs), "-i", path, "-an", "-sn", "-dn", "-map", "0:v:0",
-			"-vf", vf, "-f", "rawvideo", "-")
+		args = append(args, "-t", ms(lengthMs))
+		args = append(args, in...)
+		args = append(args, "-an", "-sn", "-dn", "-map", "0:v:0", "-vf", vf, "-f", "rawvideo", "-")
 		cmd := exec.CommandContext(ctx, t.ffmpeg(), args...)
 		var out bytes.Buffer
 		cmd.Stdout = &out
-		if err := cmd.Run(); err != nil {
+		if err := t.run(cmd); err != nil {
 			return nil, fmt.Errorf("ffmpeg %s: %w", path, err)
 		}
 		return out.Bytes(), nil
@@ -94,13 +140,18 @@ type Probe struct {
 
 // ReadProbe runs ffprobe on a file.
 func (t Tools) ReadProbe(ctx context.Context, path string) (Probe, error) {
-	cmd := exec.CommandContext(ctx, t.ffprobe(), "-v", "error", "-of", "json",
-		"-show_entries", "format=duration:stream=codec_type:chapter=start_time,end_time:chapter_tags=title",
-		path)
-	out, err := cmd.Output()
+	in, err := t.input(path, true)
 	if err != nil {
+		return Probe{}, err
+	}
+	cmd := exec.CommandContext(ctx, t.ffprobe(), append([]string{"-v", "error", "-of", "json",
+		"-show_entries", "format=duration:stream=codec_type:chapter=start_time,end_time:chapter_tags=title"}, in...)...)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := t.run(cmd); err != nil {
 		return Probe{}, fmt.Errorf("ffprobe %s: %w", path, err)
 	}
+	out := stdout.Bytes()
 	// Only the fields read here are declared; the rest of ffprobe's JSON
 	// is skipped. ffprobe writes numbers as strings.
 	var raw struct {
@@ -187,9 +238,14 @@ func (t Tools) ReadWindow(ctx context.Context, path string, p Probe, startMs, le
 	if threads <= 0 {
 		threads = 2
 	}
+	in, err := t.input(path, false)
+	if err != nil {
+		return nil, err
+	}
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "info",
 		"-threads", strconv.Itoa(threads), "-skip_frame", "nokey",
-		"-ss", ms(startMs), "-t", ms(lengthMs), "-i", path}
+		"-ss", ms(startMs), "-t", ms(lengthMs)}
+	args = append(args, in...)
 	var graph []string
 	if p.HasAudio {
 		// 11,025 Hz mono is what Chromaprint works on anyway; converting
@@ -218,7 +274,7 @@ func (t Tools) ReadWindow(ctx context.Context, path string, p Probe, startMs, le
 	cmd := exec.CommandContext(ctx, t.ffmpeg(), args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	if err := t.run(cmd); err != nil {
 		tail := stderr.String()
 		if len(tail) > 500 {
 			tail = tail[len(tail)-500:]

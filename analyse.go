@@ -2,6 +2,7 @@ package reelmark
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -43,7 +44,11 @@ const recapEarlier = 5
 type Result struct {
 	Path     string    `json:"path"`
 	Segments []Segment `json:"segments"`
-	Err      error     `json:"-"`
+	// Err is why the file couldn't be read, or why a later step failed
+	// (dark frames, the credits roll, the credits' start, a recap's
+	// pictures): its Segments are then what was found without it, not a
+	// finished marking.
+	Err error `json:"-"`
 	// Media is what was read of the file (nil if it couldn't be).
 	Media *Media `json:"-"`
 }
@@ -105,6 +110,12 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 	}
 	for k, i := range owners {
 		m := results[i].Media
+		var failed error
+		fail := func(step string, err error) {
+			if err != nil && failed == nil {
+				failed = fmt.Errorf("reelmark: %s: %w", step, err)
+			}
+		}
 		var recap, intro, outro *Segment
 		if a.use(FromChapter) {
 			for _, s := range chapterSegments(m.Probe.Chapters, m.Probe.DurationMs) {
@@ -137,21 +148,30 @@ func (a Analyser) AnalyseSeason(ctx context.Context, paths []string) []Result {
 		if outro == nil && a.use(FromChapter) {
 			outro = unnamedCredits(m.Probe.Chapters, m.Probe.DurationMs)
 		}
-		if outro == nil && a.use(FromDark) && a.darkFrames(ctx, m) == nil {
-			outro = darkCredits(m.Tail, m.Probe.DurationMs)
+		if outro == nil && a.use(FromDark) {
+			err := a.darkFrames(ctx, m)
+			fail("dark frames", err)
+			if err == nil {
+				outro = darkCredits(m.Tail, m.Probe.DurationMs)
+			}
 		}
 		if outro == nil && a.use(FromRoll) {
-			outro = a.roll(ctx, m)
+			var err error
+			outro, err = a.roll(ctx, m)
+			fail("credits roll", err)
 		}
 		if recap == nil && a.Pictures != nil && a.use(FromPictures) {
-			recap = a.pictureRecap(ctx, results, owners[:k], m, intro)
+			var err error
+			recap, err = a.pictureRecap(ctx, results, owners[:k], m, intro)
+			fail("recap pictures", err)
 		}
 		var opening *Segment
 		if a.use(FromChromaprint) {
 			opening = openingBefore(headCands[k], intro, recap, len(heads))
 		}
-		a.refineOutro(ctx, m.Path, outro)
+		fail("credits' start", a.refineOutro(ctx, m.Path, outro))
 		results[i].Segments = segments(recap, opening, intro, outro)
+		results[i].Err = failed
 	}
 	return results
 }
@@ -176,10 +196,16 @@ func (a Analyser) AnalyseFilm(ctx context.Context, path string) Result {
 			}
 		}
 	}
-	if outro == nil && a.use(FromDark) && a.darkFrames(ctx, m) == nil {
-		outro = darkCredits(m.Tail, m.Probe.DurationMs)
+	if outro == nil && a.use(FromDark) {
+		if err := a.darkFrames(ctx, m); err != nil {
+			r.Err = fmt.Errorf("reelmark: dark frames: %w", err)
+		} else {
+			outro = darkCredits(m.Tail, m.Probe.DurationMs)
+		}
 	}
-	a.refineOutro(ctx, m.Path, outro)
+	if err := a.refineOutro(ctx, m.Path, outro); err != nil && r.Err == nil {
+		r.Err = fmt.Errorf("reelmark: credits' start: %w", err)
+	}
 	r.Segments = segments(intro, outro)
 	return r
 }
@@ -476,7 +502,7 @@ func darkCredits(w *Window, durationMs int64) *Segment {
 
 // pictureRecap looks for a recap at the start of m by its pictures,
 // against the pictures of the episodes before it (results[before]).
-func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []int, m *Media, intro *Segment) *Segment {
+func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []int, m *Media, intro *Segment) (*Segment, error) {
 	var earlier [][]Picture
 	for j := len(before) - 1; j >= 0 && len(earlier) < recapEarlier; j-- {
 		if p := a.Pictures(results[before[j]].Path); len(p) > 0 {
@@ -484,7 +510,7 @@ func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []i
 		}
 	}
 	if len(earlier) == 0 {
-		return nil
+		return nil, nil
 	}
 	// A recap ends before the titles: the start is read up to them.
 	length := int64(recapReadMs)
@@ -493,15 +519,17 @@ func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []i
 	}
 	start, err := a.Reader.ReadStart(ctx, m.Path, length)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	// The earlier episodes' own starts tell what every episode repeats at
 	// its start (a prologue, a narration, logos): that is no recap.
 	var starts [][]Picture
 	for j := len(before) - 1; j >= 0 && len(starts) < recapEarlier; j-- {
-		if p, err := a.Reader.ReadStart(ctx, results[before[j]].Path, length); err == nil {
-			starts = append(starts, p)
+		p, err := a.Reader.ReadStart(ctx, results[before[j]].Path, length)
+		if err != nil {
+			return nil, err
 		}
+		starts = append(starts, p)
 	}
 	seen := seenBefore(start, earlier)
 	for i, r := range repeatedOpening(start, starts) {
@@ -513,5 +541,5 @@ func (a Analyser) pictureRecap(ctx context.Context, results []Result, before []i
 	if intro != nil {
 		stop = intro.StartMs
 	}
-	return recapFromPictures(start, seen, stop)
+	return recapFromPictures(start, seen, stop), nil
 }
